@@ -11,6 +11,7 @@ use App\Models\ClassGroup;
 use App\Models\ClassSubject;
 use App\Models\Section;
 use App\Models\StudentEnrollment;
+use App\Models\TimetableSetting;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -311,9 +312,10 @@ class AbsenceController extends Controller
         $preClass       = $preClassId ? $classes->firstWhere('id', $preClassId) : null;
         $preSectionId   = $preClass?->level?->section_id;
         $classesJson    = $this->classesJsonForForms($classes);
+        $absenceHoursMax = TimetableSetting::current()->max_periods_per_day;
 
         return view('absences.create', compact(
-            'activeYear', 'sections', 'classes', 'preClass', 'preSectionId', 'classesJson'
+            'activeYear', 'sections', 'classes', 'preClass', 'preSectionId', 'classesJson', 'absenceHoursMax'
         ));
     }
 

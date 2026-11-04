@@ -356,6 +356,10 @@ Route::middleware(['auth', 'permission:view-subjects'])
     ->group(function () {
         Route::get('/', [SubjectController::class, 'index'])
              ->name('index');
+        Route::get('/print', [SubjectController::class, 'printList'])
+             ->name('print');
+        Route::get('/print/pdf', [SubjectController::class, 'printListPdf'])
+             ->name('print.pdf');
 
         Route::middleware('permission:manage-subjects')->group(function () {
             // CatÃƒÆ’Ã‚Â©gories (avant wildcards)

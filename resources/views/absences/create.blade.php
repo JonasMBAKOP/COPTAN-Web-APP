@@ -185,8 +185,8 @@
                                     <input type="number"
                                            :name="'absences[' + e.id + '][hours]'"
                                            x-model="absences[e.id]"
-                                           :disabled="!absences[e.id]"
-                                           min="0.5" max="8" step="0.5"
+                                           :disabled="!absentStates[e.id]"
+                                           min="0.5" :max="maxAbsenceHours" step="0.5"
                                            placeholder="—"
                                            class="w-16 px-2 py-1.5 border border-gray-200
                                                   rounded-lg text-sm text-center
@@ -242,6 +242,8 @@ function absenceForm() {
         allClasses:  _absenceClasses,
         enrollments: [],
         absences:    {},
+        absentStates: {},
+        maxAbsenceHours: {{ (int) $absenceHoursMax }},
 
         get filteredClasses() {
             if (!this.sectionId) return this.allClasses;
@@ -283,6 +285,7 @@ function absenceForm() {
                 this.classId = '';
                 this.enrollments = [];
                 this.absences = {};
+                this.absentStates = {};
             }
             this.rebuildClassOptions();
         },
@@ -299,18 +302,24 @@ function absenceForm() {
                 const d = await r.json();
                 this.enrollments = d.enrollments || [];
                 this.absences    = {};
-                this.enrollments.forEach(e => this.absences[e.id] = 0);
+                this.absentStates = {};
+                this.enrollments.forEach(e => {
+                    this.absences[e.id] = 0;
+                    this.absentStates[e.id] = false;
+                });
             } catch (e) {
                 console.error(e);
             }
         },
 
         toggleAbsent(eid, checked) {
+            this.absentStates[eid] = checked;
             this.absences[eid] = checked ? 2 : 0;
         },
 
         markAll() {
             this.enrollments.forEach(e => {
+                this.absentStates[e.id] = true;
                 this.absences[e.id] = 2;
                 const cb = document.getElementById(`abs-${e.id}`);
                 if (cb) cb.checked = true;

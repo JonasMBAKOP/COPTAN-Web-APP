@@ -5,6 +5,7 @@ namespace App\Http\Requests;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Auth;
+use App\Models\TimetableSetting;
 
 class StoreAbsenceRequest extends FormRequest
 {
@@ -31,7 +32,7 @@ class StoreAbsenceRequest extends FormRequest
             'absence_date'      => ['required', 'date', 'before_or_equal:today'],
             'period'            => ['nullable', 'string', 'max:20'],
             'absences'          => ['required', 'array'],
-            'absences.*.hours'  => ['nullable', 'numeric', 'min:0.5', 'max:8'],
+            'absences.*.hours'  => ['nullable', 'numeric', 'min:0.5', 'max:' . TimetableSetting::current()->max_periods_per_day],
         ];
     }
 }
