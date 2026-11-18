@@ -102,41 +102,7 @@ class SubjectController extends Controller
 
     public function printList(Request $request)
     {
-        $year = AcademicYear::active();
-        abort_unless($year, 404, 'Aucune année scolaire active.');
-
-        $sectionId = $request->integer('section_id') ?: null;
-        $classId = $request->integer('class_id') ?: null;
-
-        $classes = ClassGroup::where('academic_year_id', $year->id)
-            ->when($sectionId, fn ($q) => $q->whereHas('level', fn ($l) => $l->where('section_id', $sectionId)))
-            ->when($classId, fn ($q) => $q->whereKey($classId))
-            ->with(['level.section', 'academicYear', 'classSubjects' => fn ($q) => $q
-                ->where('is_active', true)
-                ->with(['subject', 'teacherAssignments' => fn ($a) => $a
-                    ->where('academic_year_id', $year->id)
-                    ->with('staff')])
-                ->orderBy('subject_id')])
-            ->orderBy('name')
-            ->get();
-
-        abort_if($classId && $classes->isEmpty(), 404, 'Classe introuvable pour les filtres choisis.');
-
-        $section = $sectionId ? \App\Models\Section::find($sectionId) : null;
-        $subtitle = ($section?->name ?? 'Toutes les sections') . ' — ' . ($classId ? ($classes->first()?->full_name ?? 'Classe') : 'Toutes les classes');
-
-        $data = [
-            'classes' => $classes,
-            'academicYear' => $year,
-            'school' => SchoolSetting::instance(),
-            'phones' => SchoolPhone::orderByDesc('is_primary')->get(),
-            'agreements' => SchoolAgreement::orderBy('id')->get(),
-            'docTitle' => 'Liste des matières',
-            'docSubtitle' => $subtitle,
-            'forPdf' => false,
-        ];
-
-        return view('subjects.print', $data);
+        return view('subjects.print', $this->printListData($request) + ['forPdf' => false]);
     }
 
     public function printListPdf(Request $request)
@@ -162,6 +128,7 @@ class SubjectController extends Controller
             ->with(['level.section', 'academicYear', 'classSubjects' => fn ($q) => $q
                 ->where('is_active', true)
                 ->with(['subject', 'teacherAssignments' => fn ($a) => $a->where('academic_year_id', $year->id)->with('staff')])
+                ->orderBy(Subject::select('name_fr')->whereColumn('subjects.id', 'class_subjects.subject_id'))
                 ->orderBy('subject_id')])
             ->orderBy('name')->get();
         abort_if($classId && $classes->isEmpty(), 404, 'Classe introuvable pour les filtres choisis.');

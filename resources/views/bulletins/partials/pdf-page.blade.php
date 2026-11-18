@@ -124,6 +124,22 @@
         border: 1px solid var(--bleu); padding: 1px 4px; border-radius: 2px; white-space: nowrap;
     }
     .bulletin-page { min-height: 0; padding-bottom: 4mm; }
+    .bulletin-page .signatures-row { position: relative; }
+    .bulletin-page .principal-signature-block { position: relative; min-height: 28mm; }
+    .bulletin-page .principal-signature-block .authority-seal {
+        position: absolute !important;
+        width: 42mm !important;
+        height: 42mm !important;
+        right: -1mm;
+        bottom: -7mm;
+        margin: 0 !important;
+        z-index: 5;
+        opacity: .94;
+    }
+    .bulletin-page .principal-signature-block .authority-seal img {
+        max-width: 42mm !important;
+        max-height: 42mm !important;
+    }
     .bulletin-page .signature-authority { margin-bottom: 2px !important; }
     .bulletin-page .authority-seal { height: 17mm !important; margin-top: 0 !important; }
     .bulletin-page .authority-seal img { max-width: 34mm !important; max-height: 17mm !important; }
@@ -732,18 +748,18 @@
     {{-- ── SIGNATURES ── --}}
     <div class="signatures-row" style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; border-top: 1px dashed #D1D5DB; padding-top: 1px; margin-top: 0;">
         <div style="text-align: center; font-size: 7.5px;">
-            <div style="font-size: 7px; font-weight: 700; color: #6B7280; margin-bottom: 4px;">Date : ...............</div>
-            <div style="font-size: 7.5px; font-weight: 900; text-transform: uppercase; color: #1A3A6B; margin-bottom: 18px;">
+            <div style="font-size: 7px; font-weight: 700; color: #6B7280; margin-bottom: 4px; margin-left: 5mm; text-align: left;">Date : ...............</div>
+            <div style="font-size: 7.5px; font-weight: 900; text-transform: uppercase; color: #1A3A6B; margin-bottom: 10px;">
                 Parent/Tuteur<br><span style="font-style:italic; font-weight:600; font-size:6.5px; color:#9CA3AF;">Parent/tutor</span>
             </div>
             {{-- <div style="border-top: 1px solid #D1D5DB; padding-top: 4px; color: #9CA3AF; font-size: 6.5px;">Signature</div> --}}
         </div>
-        <div style="text-align: center; font-size: 7.5px;">
-            <div style="font-size: 7px; font-weight: 700; color: #6B7280; margin-bottom: 4px;">Date : ...............</div>
-            <div class="signature-authority" style="font-size: 7.5px; font-weight: 900; text-transform: uppercase; color: #1A3A6B; margin-bottom: 18px;">
+        <div class="principal-signature-block" style="text-align: center; font-size: 7.5px;">
+            <div style="font-size: 7px; font-weight: 700; color: #6B7280; margin-bottom: 4px; margin-left: 5mm; text-align: left;">Date : ...............</div>
+            <div class="signature-authority" style="font-size: 7.5px; font-weight: 900; text-transform: uppercase; color: #1A3A6B; margin-bottom: 6px;">
                 Le Principal<br><span style="font-style:italic; font-weight:600; font-size:6.5px; color:#9CA3AF;">The principal</span>
             </div>
-            <div class="authority-seal" style="height: 18mm; display: flex; align-items: center; justify-content: center; margin-top: 1mm;">
+            <div class="authority-seal" style="display: flex; align-items: center; justify-content: center;">
                 @if($sealSrc)
                     <img src="{{ $sealSrc }}" alt="Cachet du principal" style="max-width: 30mm; max-height: 16mm; object-fit: contain;">
                 @else

@@ -85,8 +85,8 @@
                 href="{{ route('timetable.index') }}"
                 :active="request()->routeIs('timetable.index')" />
 
-            <x-sidebar-item 
-                icon="calendar" 
+            <x-sidebar-item
+                icon="calendar"
                 label="Mon emploi du temps"
                 href="{{ route('timetable.teacher') }}"
                 :active="request()->routeIs('timetable.teacher')" />
@@ -165,6 +165,14 @@
                     href="{{ route('staff.salaries') }}"
                     :active="request()->routeIs('staff.salaries', 'staff.salary.edit')" />    
             @endcan
+
+            @if(auth()->user()->hasAnyRole(['super-admin', 'directeur']))
+                <x-sidebar-item
+                    icon="cash"
+                    label="Bons sur Salaire"
+                    href="{{ route('staff.advances.index') }}"
+                    :active="request()->routeIs('staff.advances.*')" />
+            @endif
         @endcan    
         
 

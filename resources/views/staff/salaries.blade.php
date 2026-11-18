@@ -5,7 +5,7 @@
 @section('page-subtitle', 'Liste des membres du personnel par type de contrat')
 
 @section('content')
-<div x-data="{ attendanceOpen: false, attendanceMonth: '{{ now()->format('Y-m') }}' }">
+<div x-data="{ attendanceOpen: false, attendanceMonth: '{{ now()->format('Y-m') }}', attendanceContract: '' }">
     <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-6">
         <div>
             <h2 class="text-2xl font-bold text-gray-900">Salaires</h2>
@@ -40,7 +40,7 @@
                 <select name="contract" onchange="this.form.submit()"
                         class="w-full min-w-[190px] cursor-pointer appearance-none rounded-lg border border-gray-200 bg-white py-2 pl-3 pr-9 text-sm focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-500">
                     <option value="">Tous les contrats</option>
-                    @foreach(\App\Models\Staff::contractLabels() as $value => $label)
+                    @foreach($contractLabels as $value => $label)
                         <option value="{{ $value }}" {{ request('contract') === $value ? 'selected' : '' }}>
                             {{ $label }}
                         </option>
@@ -78,12 +78,19 @@
             <div class="flex items-start justify-between gap-4">
                 <div>
                     <h3 class="text-lg font-bold text-slate-900">Fiche d'émargement</h3>
-                    <p class="mt-1 text-sm text-slate-500">Choisissez le mois des salaires à émarger.</p>
+                    <p class="mt-1 text-sm text-slate-500">Choisissez le contrat et le mois à émarger.</p>
                 </div>
                 <button type="button" @click="attendanceOpen = false" aria-label="Fermer"
                         class="text-2xl leading-none text-slate-400 hover:text-slate-700">&times;</button>
             </div>
             <form method="GET" action="{{ route('staff.salaries.attendance-sheet') }}" target="_blank" class="mt-6">
+                <label for="attendance-contract" class="block text-sm font-semibold text-slate-700">Type de contrat</label>
+                <select id="attendance-contract" name="contract" x-model="attendanceContract" class="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm focus:border-[#1A3A6B] focus:outline-none focus:ring-2 focus:ring-blue-100">
+                    <option value="">Tous les contrats</option>
+                    @foreach($contractLabels as $value => $label)
+                        <option value="{{ $value }}">{{ $label }}</option>
+                    @endforeach
+                </select>
                 <label for="attendance-month" class="block text-sm font-semibold text-slate-700">Mois</label>
                 <input id="attendance-month" name="month" type="month" x-model="attendanceMonth" required
                        class="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm focus:border-[#1A3A6B] focus:outline-none focus:ring-2 focus:ring-blue-100">
@@ -97,7 +104,7 @@
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
-        @foreach(\App\Models\Staff::contractLabels() as $type => $label)
+        @foreach($contractLabels as $type => $label)
             <div class="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
                 <p class="text-sm text-gray-500 uppercase tracking-[0.18em] mb-3">{{ $label }}</p>
                 <p class="text-3xl font-bold text-gray-900">{{ $contractCounts[$type] ?? 0 }}</p>

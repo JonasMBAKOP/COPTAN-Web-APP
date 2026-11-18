@@ -458,4 +458,29 @@ class StaffAndStudentFlowTest extends TestCase
         $this->assertSame(0, StudentPayment::where('student_enrollment_id', $enrollment->id)->count());
         $this->assertNull(StudentEnrollment::withTrashed()->find($enrollment->id));
     }
+
+    public function test_econome_cannot_create_or_edit_staff_profiles_or_linked_accounts(): void
+    {
+        $econome = User::factory()->create();
+        $econome->assignRole('econome');
+        $staff = Staff::create([
+            'first_name' => 'Jean',
+            'last_name' => 'Test',
+            'gender' => 'M',
+            'contract_type' => 'vacataire',
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($econome)
+            ->get(route('staff.index'))
+            ->assertOk()
+            ->assertDontSee('Ajouter un Enseignant/Personnel')
+            ->assertDontSee(route('staff.edit', $staff));
+
+        $this->get(route('staff.create'))->assertForbidden();
+        $this->post(route('staff.store'), [])->assertForbidden();
+        $this->get(route('staff.edit', $staff))->assertForbidden();
+        $this->put(route('staff.update', $staff), [])->assertForbidden();
+        $this->get(route('users.create'))->assertForbidden();
+    }
 }

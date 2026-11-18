@@ -211,6 +211,7 @@
             @enderror
         </div>
 
+        @if($canManageSalaryAmounts)
         {{-- Salaire mensuel (permanent) ou Tarif horaire (vacataire/stagiaire) --}}
         <div>
             <label class="block text-sm font-medium text-gray-700 mb-1">
@@ -239,6 +240,7 @@
                 </span>
             </div>
         </div>
+        @endif
 
     </div>
 

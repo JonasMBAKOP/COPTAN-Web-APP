@@ -7,6 +7,10 @@ return new class extends Migration
 {
     public function up(): void
     {
+        if (DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
         DB::table('infirmary_visits')
             ->join('staff', 'staff.id', '=', 'infirmary_visits.recorded_by_staff_id')
             ->whereNull('infirmary_visits.recorded_by_name')

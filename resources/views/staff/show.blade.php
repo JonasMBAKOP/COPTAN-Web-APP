@@ -128,7 +128,7 @@
 
             {{-- Actions --}}
             <div class="flex items-center gap-3 w-full md:w-auto justify-center md:justify-end flex-wrap">
-                @can('manage-staff')
+                @if($canManageStaffRecords)
                 <a href="{{ route('staff.edit', $staff) }}"
                    class="flex items-center gap-2 px-4 py-2 border border-white/30 rounded-lg text-white text-sm font-semibold hover:bg-white/10 transition-colors">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -136,7 +136,7 @@
                     </svg>
                     Modifier
                 </a>
-                @endcan
+                @endif
 
                 @if($staff->user)
                 <a href="{{ route('users.edit', $staff->user) }}"
@@ -149,7 +149,7 @@
                 @endif
 
                 {{-- Désactiver ou activer le dossier RH et le compte de connexion --}}
-                @can('manage-staff')
+                @if($canManageStaffRecords)
                 @if($staff->is_active)
                 <form method="POST" action="{{ route('staff.destroy', $staff) }}"
                       class="inline"
@@ -179,7 +179,7 @@
                     </button>
                 </form>
                 @endif
-                @endcan
+                @endif
             </div>
         </div>
     </div>

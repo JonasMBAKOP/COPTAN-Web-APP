@@ -16,6 +16,10 @@ return new class extends Migration
             return;
         }
 
+        if (DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
         DB::statement('ALTER TABLE `staff` MODIFY COLUMN `contract_type` ENUM("permanent", "vacataire", "semi_permanent", "stagiaire") NOT NULL DEFAULT "permanent"');
     }
 
@@ -25,6 +29,10 @@ return new class extends Migration
     public function down(): void
     {
         if (! Schema::hasTable('staff')) {
+            return;
+        }
+
+        if (DB::getDriverName() !== 'mysql') {
             return;
         }
 

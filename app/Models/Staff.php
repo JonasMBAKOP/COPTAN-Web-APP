@@ -194,6 +194,19 @@ class Staff extends Model
         return $parts ? implode(' / ', $parts) : 'À renseigner';
     }
 
+    public function getRemainingSalaryAdvanceBalanceAttribute(): int
+    {
+        return (int) $this->salaryAdvances()
+            ->withSum('repayments as repaid_amount', 'amount')
+            ->get()
+            ->sum(fn ($advance): int => (int) max(0, (float) ($advance->amount ?? 0) - (float) ($advance->repaid_amount ?? 0)));
+    }
+
+    public function salaryToReceive(float $grossAmount, int $repaymentAmount = 0): int
+    {
+        return (int) max(0, (float) $grossAmount - max(0, $repaymentAmount));
+    }
+
     public function isTeacher(): bool
     {
         return $this->positions()
@@ -216,6 +229,11 @@ class Staff extends Model
     public function presences()
     {
         return $this->hasMany(StaffPresence::class);
+    }
+
+    public function salaryAdvances()
+    {
+        return $this->hasMany(SalaryAdvance::class);
     }
 
     public function scopeWithPosition($query, string $position)

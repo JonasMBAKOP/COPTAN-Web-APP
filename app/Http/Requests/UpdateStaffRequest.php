@@ -15,7 +15,9 @@ class UpdateStaffRequest extends FormRequest
         /** @var \App\Models\User|null $user */
         $user = Auth::user();
 
-        return $user && $user->can('manage-staff');
+        return $user
+            && $user->can('manage-staff')
+            && (! $user->hasRole('econome') || $user->hasAnyRole(['super-admin', 'directeur', 'fondateur', 'censeur']));
     }
 
     /**

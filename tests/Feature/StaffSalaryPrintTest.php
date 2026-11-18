@@ -5,10 +5,13 @@ namespace Tests\Feature;
 use App\Http\Controllers\StaffController;
 use App\Models\Staff;
 use App\Models\StaffPaySlip;
+use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\View\View;
+use Spatie\Permission\Models\Role;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 class StaffSalaryPrintTest extends TestCase
@@ -330,5 +333,110 @@ class StaffSalaryPrintTest extends TestCase
         $response3 = (new StaffController())->passagePlanning(new Request(['day' => 1, 'contract' => 'semi_permanent']));
         $content3 = $response3->render();
         $this->assertStringNotContainsString($semi->full_name, $content3);
+    }
+
+    public function test_econome_salary_list_and_print_only_include_vacataires_and_semi_permanents(): void
+    {
+        $this->actingAs($this->createEconome());
+
+        $vacataire = Staff::create(['first_name' => 'Vera', 'last_name' => 'Vacataire', 'contract_type' => 'vacataire']);
+        $semiPermanent = Staff::create(['first_name' => 'Sami', 'last_name' => 'Semi', 'contract_type' => 'semi_permanent']);
+        $permanent = Staff::create(['first_name' => 'Paul', 'last_name' => 'Permanent', 'contract_type' => 'permanent']);
+
+        $controller = new StaffController();
+        $salaryList = $controller->salaries(new Request());
+        $salaryPrint = $controller->printSalaryList(new Request());
+        $visibleIds = $salaryList->getData()['staff']->getCollection()->pluck('id')->all();
+
+        $this->assertEqualsCanonicalizing([$vacataire->id, $semiPermanent->id], $visibleIds);
+        $this->assertEqualsCanonicalizing([$vacataire->id, $semiPermanent->id], $salaryPrint->getData()['staff']->pluck('id')->all());
+        $this->assertArrayNotHasKey('permanent', $salaryList->getData()['contractLabels']);
+        $this->assertNotContains($permanent->id, $visibleIds);
+    }
+
+    public function test_econome_cannot_open_permanent_salary_edit_by_direct_url(): void
+    {
+        $this->actingAs($this->createEconome());
+        $permanent = Staff::create(['first_name' => 'Paul', 'last_name' => 'Permanent', 'contract_type' => 'permanent']);
+
+        $this->expectException(HttpException::class);
+
+        (new StaffController())->editSalary($permanent);
+    }
+
+    public function test_econome_can_open_semi_permanent_salary_edit(): void
+    {
+        $this->actingAs($this->createEconome());
+        $semiPermanent = Staff::create(['first_name' => 'Sami', 'last_name' => 'Semi', 'contract_type' => 'semi_permanent']);
+
+        $response = (new StaffController())->editSalary($semiPermanent);
+
+        $this->assertInstanceOf(View::class, $response);
+        $this->assertSame($semiPermanent->id, $response->getData()['staff']->id);
+    }
+
+    public function test_econome_cannot_open_permanent_payslip_by_direct_url(): void
+    {
+        $this->actingAs($this->createEconome());
+        $permanent = Staff::create(['first_name' => 'Paul', 'last_name' => 'Permanent', 'contract_type' => 'permanent']);
+
+        $this->expectException(HttpException::class);
+
+        (new StaffController())->paySlip($permanent);
+    }
+
+    public function test_salary_print_only_shows_totals_for_contracts_present_in_the_list(): void
+    {
+        Staff::create([
+            'first_name' => 'Vera',
+            'last_name' => 'Vacataire',
+            'contract_type' => 'vacataire',
+            'hourly_rate' => 2500,
+        ]);
+
+        $response = (new StaffController())->printSalaryList(new Request());
+        $content = $response->render();
+
+        $this->assertStringContainsString('Total hebdomadaire des vacataires', $content);
+        $this->assertStringNotContainsString('Total mensuel des permanents</span>', $content);
+        $this->assertStringNotContainsString('Total mensuel des semi-permanents</span>', $content);
+        $this->assertStringNotContainsString('Total mensuel des permanents et semi-permanents', $content);
+    }
+
+    public function test_attendance_sheet_filters_contract_and_includes_it_in_the_title(): void
+    {
+        $semiPermanent = Staff::create(['first_name' => 'Sami', 'last_name' => 'Semi', 'contract_type' => 'semi_permanent']);
+        $stagiaire = Staff::create(['first_name' => 'Stagiaire', 'last_name' => 'Test', 'contract_type' => 'stagiaire']);
+        Staff::create(['first_name' => 'Vera', 'last_name' => 'Vacataire', 'contract_type' => 'vacataire']);
+        Staff::create(['first_name' => 'Paul', 'last_name' => 'Permanent', 'contract_type' => 'permanent']);
+
+        $response = (new StaffController())->salaryAttendanceSheet(new Request([
+            'month' => '2026-09',
+            'contract' => 'semi_permanent',
+        ]));
+        $data = $response->getData();
+
+        $this->assertEqualsCanonicalizing(
+            [$semiPermanent->id, $stagiaire->id],
+            $data['staff']->pluck('id')->all()
+        );
+        $this->assertStringContainsString(
+            'SEMI PERMANENT - ' . mb_strtoupper($data['attendanceMonth']),
+            $data['documentTitle']
+        );
+    }
+
+    private function createEconome(): User
+    {
+        $role = Role::create(['name' => 'econome', 'guard_name' => 'web']);
+        $user = User::create([
+            'name' => 'Économe',
+            'email' => 'econome@example.com',
+            'password' => bcrypt('password'),
+            'is_active' => true,
+        ]);
+        $user->assignRole($role);
+
+        return $user;
     }
 }

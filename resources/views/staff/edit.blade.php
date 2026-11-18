@@ -195,21 +195,23 @@
                             <label class="block text-sm font-medium text-gray-700 mb-1">
                                 Type de contrat <span class="text-red-500">*</span>
                             </label>
-                            <select name="contract_type"
-                                    x-model="contractType"
-                                    class="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-200 focus:border-blue-500 bg-white transition-all">
-                                @foreach([
-                                    'permanent' => 'Permanent',
-                                    'vacataire' => 'Vacataire',
-                                    'semi_permanent' => 'Semi Permanent',
-                                ] as $val => $lbl)
-                                <option value="{{ $val }}" {{ old('contract_type', $staff->contract_type) === $val ? 'selected' : '' }}>
-                                    {{ $lbl }}
-                                </option>
-                                @endforeach
-                            </select>
+                            @if($canManageSalaryAmounts)
+                                <select name="contract_type"
+                                        x-model="contractType"
+                                        class="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-200 focus:border-blue-500 bg-white transition-all">
+                                    @foreach($contractLabels as $val => $lbl)
+                                    <option value="{{ $val }}" {{ old('contract_type', $staff->contract_type) === $val ? 'selected' : '' }}>
+                                        {{ $lbl }}
+                                    </option>
+                                    @endforeach
+                                </select>
+                            @else
+                                <input type="hidden" name="contract_type" value="{{ $staff->contract_type }}">
+                                <p class="rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-sm text-gray-700">{{ $staff->contract_label }}</p>
+                            @endif
                         </div>
 
+                        @if($canManageSalaryAmounts)
                         {{-- Salaire mensuel (permanent / semi permanent) --}}
                         <div class="sm:col-span-2" x-show="contractType === 'permanent' || contractType === 'semi_permanent'" x-cloak>
                             <label class="block text-sm font-medium text-gray-700 mb-1">
@@ -243,6 +245,7 @@
                                 </span>
                             </div>
                         </div>
+                        @endif
                     </div>
                 </div>
 

@@ -201,18 +201,15 @@
                             <select name="contract_type"
                                     x-model="contractType"
                                     class="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-200 focus:border-blue-500 bg-white transition-all">
-                                @foreach([
-                                    'permanent' => 'Permanent',
-                                    'vacataire' => 'Vacataire',
-                                    'semi_permanent' => 'Semi Permanent',
-                                ] as $val => $lbl)
-                                <option value="{{ $val }}" {{ old('contract_type') === $val ? 'selected' : '' }}>
+                                @foreach($contractLabels as $val => $lbl)
+                                <option value="{{ $val }}" {{ old('contract_type', array_key_first($contractLabels)) === $val ? 'selected' : '' }}>
                                     {{ $lbl }}
                                 </option>
                                 @endforeach
                             </select>
                         </div>
 
+                        @if($canManageSalaryAmounts)
                         {{-- Salaire mensuel (permanent / semi permanent) --}}
                         <div class="sm:col-span-2" x-show="contractType === 'permanent' || contractType === 'semi_permanent'" x-cloak>
                             <label class="block text-sm font-medium text-gray-700 mb-1">
@@ -248,6 +245,7 @@
                                 </span>
                             </div>
                         </div>
+                        @endif
                     </div>
                 </div>
 

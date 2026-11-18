@@ -6,6 +6,8 @@ use App\Http\Requests\StoreStaffRequest;
 use App\Http\Requests\UpdateStaffRequest;
 use App\Models\AcademicYear;
 use App\Models\AuditLog;
+use App\Models\SalaryAdvance;
+use App\Models\SalaryAdvanceRepayment;
 use App\Models\Staff;
 use App\Models\StaffPaySlip;
 use App\Models\TeacherAssignment;
@@ -17,6 +19,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Spatie\Permission\Models\Role;
 use App\Models\StaffPosition;
 use Illuminate\Support\Facades\Hash;
@@ -24,6 +27,8 @@ use Illuminate\Support\Str;
 
 class StaffController extends Controller
 {
+    private const ECONOME_SALARY_CONTRACTS = ['vacataire', 'semi_permanent', 'stagiaire'];
+
     private const DAYS = [
         1 => 'Lundi',
         2 => 'Mardi',
@@ -226,21 +231,27 @@ class StaffController extends Controller
 
         $subjects = \App\Models\Subject::orderBy('name_fr')->get();
 
-        return view('staff.index', compact('staff', 'stats', 'subjects'));
+        $canManageStaffRecords = $this->canManageStaffRecords();
+
+        return view('staff.index', compact('staff', 'stats', 'subjects', 'canManageStaffRecords'));
         // Fin - Modification pour le design et filtres Enseignants & Personnel
     }
 
     // ── FORMULAIRE CRÉATION ───────────────────────────────────────────────
     public function archived()
     {
-        abort_unless(Auth::user()->hasRole('super-admin'), 403);
+        /** @var User $user */
+        $user = Auth::user();
+        abort_unless($user->hasRole('super-admin'), 403);
         $staff = Staff::onlyTrashed()->with(['user', 'positions'])->latest('deleted_at')->paginate(15);
         return view('staff.archived', compact('staff'));
     }
 
     public function restoreArchived(int $staff)
     {
-        abort_unless(Auth::user()->hasRole('super-admin'), 403);
+        /** @var User $user */
+        $user = Auth::user();
+        abort_unless($user->hasRole('super-admin'), 403);
         $staff = Staff::withTrashed()->findOrFail($staff);
         $staff->restore();
         $staff->update(['is_active' => true]);
@@ -261,11 +272,18 @@ class StaffController extends Controller
     // ── ENREGISTREMENT ────────────────────────────────────────────────────
     public function store(StoreStaffRequest $request)
     {
+        if ($this->isRestrictedEconome()) {
+            abort_unless(in_array($request->input('contract_type'), self::ECONOME_SALARY_CONTRACTS, true), 403);
+        }
+
         $data = $request->except([
             'photo', 'positions', 'primary_position',
             'user_option', 'new_user_name', 'new_user_email',
             'new_user_password', 'new_user_role',
         ]);
+        if ($this->isRestrictedEconome()) {
+            unset($data['monthly_salary'], $data['hourly_rate'], $data['period_rate']);
+        }
         $data['is_active'] = $request->boolean('is_active', true);
 
         // Upload photo
@@ -449,7 +467,9 @@ class StaffController extends Controller
         return view('staff.show', compact(
             'staff', 'activeYear', 'currentAssignments',
             'scheduleSlots', 'gridRows', 'scheduleTeacherSubjectCount', 'scheduleTotalHours'
-        ));
+        ) + [
+            'canManageStaffRecords' => $this->canManageStaffRecords(),
+        ]);
     }
 
     // ── SALAIRES DU PERSONNEL ───────────────────────────────────────────────
@@ -458,6 +478,10 @@ class StaffController extends Controller
         $query = Staff::with(['positions', 'user'])
             ->orderBy('last_name')
             ->orderBy('first_name');
+
+        if ($this->isRestrictedEconome()) {
+            $query->whereIn('contract_type', self::ECONOME_SALARY_CONTRACTS);
+        }
 
         if ($request->filled('contract')) {
             $query->where('contract_type', $request->contract);
@@ -474,19 +498,32 @@ class StaffController extends Controller
 
         $staff = $query->paginate(20)->withQueryString();
 
-        $contractCounts = Staff::query()
+        $contractCountsQuery = Staff::query();
+        if ($this->isRestrictedEconome()) {
+            $contractCountsQuery->whereIn('contract_type', self::ECONOME_SALARY_CONTRACTS);
+        }
+
+        $contractCounts = $contractCountsQuery
             ->selectRaw("CASE WHEN contract_type = 'stagiaire' THEN 'semi_permanent' ELSE contract_type END as normalized_contract_type")
             ->selectRaw('count(*) as total')
             ->groupBy('normalized_contract_type')
             ->pluck('total', 'normalized_contract_type')
             ->toArray();
 
-        return view('staff.salaries', compact('staff', 'contractCounts'));
+        $contractLabels = Staff::contractLabels();
+        if ($this->isRestrictedEconome()) {
+            $contractLabels = array_intersect_key($contractLabels, array_flip(self::ECONOME_SALARY_CONTRACTS));
+            $contractLabels['semi_permanent'] = Staff::contractLabels()['semi_permanent'];
+            unset($contractLabels['stagiaire']);
+        }
+
+        return view('staff.salaries', compact('staff', 'contractCounts', 'contractLabels'));
     }
 
     // ── EDITION DU SALAIRE DU PERSONNEL ─────────────────────────────────────
     public function editSalary(Staff $staff)
     {
+        $this->ensureEconomeSalaryScope($staff);
         $staff->load('positions', 'user');
 
         return view('staff.salary-edit', compact('staff'));
@@ -558,6 +595,10 @@ class StaffController extends Controller
             ->orderBy('last_name')
             ->orderBy('first_name');
 
+        if ($this->isRestrictedEconome()) {
+            $query->whereIn('contract_type', self::ECONOME_SALARY_CONTRACTS);
+        }
+
         if ($contractFilter) {
             $query->where('contract_type', $contractFilter);
         }
@@ -610,6 +651,9 @@ class StaffController extends Controller
         $data = $this->staffDocumentContext(new Staff());
         $data['staff'] = $staff;
         $data['contractFilter'] = $contractFilter;
+        $data['hasVacataires'] = $staff->contains(fn (Staff $member): bool => $member->contract_type === 'vacataire');
+        $data['hasPermanents'] = $staff->contains(fn (Staff $member): bool => $member->contract_type === 'permanent');
+        $data['hasSemiPermanents'] = $staff->contains(fn (Staff $member): bool => in_array($member->contract_type, ['semi_permanent', 'stagiaire'], true));
         $data['showContractColumn'] = blank($contractFilter);
         $data['isVacataireFilter'] = $isVacataireFilter;
         $data['showWeeklyColumns'] = $isVacataireFilter;
@@ -634,22 +678,38 @@ class StaffController extends Controller
 
     public function salaryAttendanceSheet(Request $request)
     {
+        $request->validate([
+            'contract' => ['nullable', 'in:permanent,vacataire,semi_permanent'],
+        ]);
         $month = $request->input('month', now()->format('Y-m'));
+        $contractFilter = $request->input('contract');
         validator(['month' => $month], ['month' => ['required', 'date_format:Y-m']])->validate();
         $monthDate = \Carbon\Carbon::createFromFormat('Y-m', $month);
 
         abort_unless($monthDate && $monthDate->format('Y-m') === $month, 422);
+        abort_if($this->isRestrictedEconome() && $contractFilter === 'permanent', 403);
+
+        $salaryContracts = match ($contractFilter) {
+            'permanent' => ['permanent'],
+            'vacataire' => ['vacataire'],
+            'semi_permanent' => ['semi_permanent', 'stagiaire'],
+            default => ['permanent', 'vacataire', 'semi_permanent', 'stagiaire'],
+        };
+
+        if ($this->isRestrictedEconome()) {
+            $salaryContracts = array_values(array_intersect($salaryContracts, self::ECONOME_SALARY_CONTRACTS));
+        }
 
         $staff = Staff::with(['positions', 'user'])
-            ->whereIn('contract_type', ['permanent', 'semi_permanent', 'stagiaire'])
+            ->whereIn('contract_type', $salaryContracts)
             ->orderBy('last_name')
             ->orderBy('first_name')
             ->get();
 
         $data = $this->staffDocumentContext(new Staff());
         $data['staff'] = $staff;
-        $data['contractFilter'] = null;
-        $data['showContractColumn'] = true;
+        $data['contractFilter'] = $contractFilter;
+        $data['showContractColumn'] = false;
         $data['isVacataireFilter'] = false;
         $data['showWeeklyColumns'] = false;
         $data['weeklyHours'] = collect();
@@ -659,7 +719,12 @@ class StaffController extends Controller
         $data['monthlyGrandTotal'] = 0;
         $data['isAttendanceSheet'] = true;
         $data['attendanceMonth'] = $monthDate->locale('fr')->translatedFormat('F Y');
-        $data['documentTitle'] = 'FICHE D\'ÉMARGEMENT DES SALAIRES - ' . mb_strtoupper($data['attendanceMonth']);
+        $data['contractLabel'] = $contractFilter
+            ? Staff::contractLabels()[$contractFilter]
+            : 'Tous les contrats';
+        $data['documentTitle'] = 'FICHE D\'ÉMARGEMENT DES SALAIRES - '
+            . mb_strtoupper($data['contractLabel']) . ' - '
+            . mb_strtoupper($data['attendanceMonth']);
 
         return view('staff.documents.salary-list', $data);
     }
@@ -709,6 +774,7 @@ class StaffController extends Controller
     }
     public function paySlip(Staff $staff, ?Request $request = null)
     {
+        $this->ensureEconomeSalaryScope($staff);
         $data = $this->staffDocumentContext($staff);
         $isVacataire = $staff->contract_type === 'vacataire';
         // Prefill with any saved slip for the current month
@@ -719,6 +785,7 @@ class StaffController extends Controller
 
         $data['amountReceived'] = $saved?->amount_received ?? null;
         $data['hoursWorked'] = $isVacataire ? ($saved?->hours_worked ?? null) : null;
+        $data['remainingAdvanceAmount'] = (int) $staff->remaining_salary_advance_balance;
         $data['isVacataire'] = $isVacataire;
         $data['monthlySalary'] = $staff->monthly_salary;
         $data['hourlyRate'] = $staff->hourly_rate;
@@ -730,15 +797,18 @@ class StaffController extends Controller
 
     public function previewPaySlip(Request $request, Staff $staff)
     {
+        $this->ensureEconomeSalaryScope($staff);
         $isVacataire = $staff->contract_type === 'vacataire';
-        $request->validate($isVacataire
-            ? ['hours_worked' => ['required', 'numeric', 'min:0']]
-            : ['period' => ['required', 'date_format:Y-m']]);
+        $request->validate($this->paySlipValidationRules($isVacataire));
 
         $hoursWorked = $isVacataire ? (float) $request->input('hours_worked') : null;
-        $amountReceived = $isVacataire
+        $baseAmount = $isVacataire
             ? $hoursWorked * (float) ($staff->hourly_rate ?? 0)
             : (float) ($staff->monthly_salary ?? 0);
+        $repaymentAmount = $request->boolean('repay_advance') ? (int) $request->input('repayment_amount') : 0;
+        $advanceBalanceBefore = (int) $staff->remaining_salary_advance_balance;
+        $this->validateSalaryDeductionAmount($repaymentAmount, $advanceBalanceBefore, $baseAmount);
+        $amountReceived = $staff->salaryToReceive($baseAmount, $repaymentAmount);
         $period = $request->input('period');
 
         // Preview should not persist; saving is done explicitly via storePaySlip()
@@ -746,6 +816,9 @@ class StaffController extends Controller
         $data = $this->staffDocumentContext($staff);
         $data['amountReceived'] = $amountReceived;
         $data['hoursWorked'] = $hoursWorked;
+        $data['repaymentAmount'] = $repaymentAmount;
+        $data['advanceBalanceBefore'] = $advanceBalanceBefore;
+        $data['remainingAdvanceAmount'] = max(0, $advanceBalanceBefore - $repaymentAmount);
         $data['isVacataire'] = $isVacataire;
         $data['monthlySalary'] = $staff->monthly_salary;
         $data['hourlyRate'] = $staff->hourly_rate;
@@ -757,34 +830,56 @@ class StaffController extends Controller
 
     public function storePaySlip(Request $request, Staff $staff)
     {
+        $this->ensureEconomeSalaryScope($staff);
         $isVacataire = $staff->contract_type === 'vacataire';
-        $request->validate($isVacataire
-            ? ['hours_worked' => ['required', 'numeric', 'min:0']]
-            : ['period' => ['required', 'date_format:Y-m']]);
+        $request->validate($this->paySlipValidationRules($isVacataire));
 
         $hoursWorked = $isVacataire ? (float) $request->input('hours_worked') : null;
-        $amountReceived = $isVacataire
+        $baseAmount = $isVacataire
             ? $hoursWorked * (float) ($staff->hourly_rate ?? 0)
             : (float) ($staff->monthly_salary ?? 0);
+        $repayAdvance = $request->boolean('repay_advance');
+        $repaymentAmount = $repayAdvance ? (int) $request->input('repayment_amount') : 0;
         $period = $isVacataire ? null : $request->input('period');
 
-        if ($isVacataire) {
-            StaffPaySlip::create([
-                'staff_id' => $staff->id,
-                'period' => null,
-                'hours_worked' => $hoursWorked,
-                'amount_received' => $amountReceived,
-            ]);
-        } else {
-            StaffPaySlip::updateOrCreate(
-                ['staff_id' => $staff->id, 'period' => $period],
-                ['hours_worked' => null, 'amount_received' => $amountReceived]
-            );
-        }
+        [$amountReceived, $advanceBalanceBefore] = DB::transaction(function () use (
+            $staff,
+            $hoursWorked,
+            $baseAmount,
+            $period,
+            $isVacataire,
+            $repayAdvance,
+            $repaymentAmount
+        ): array {
+            $advanceBalanceBefore = $repayAdvance
+                ? $this->recordSalaryDeductionRepayments($staff, $repaymentAmount, $baseAmount, $period)
+                : (int) $staff->remaining_salary_advance_balance;
+            $amountReceived = $staff->salaryToReceive($baseAmount, $repaymentAmount);
+
+            if ($isVacataire) {
+                StaffPaySlip::create([
+                    'staff_id' => $staff->id,
+                    'period' => null,
+                    'hours_worked' => $hoursWorked,
+                    'amount_received' => $amountReceived,
+                ]);
+            } else {
+                StaffPaySlip::updateOrCreate(
+                    ['staff_id' => $staff->id, 'period' => $period],
+                    ['hours_worked' => null, 'amount_received' => $amountReceived]
+                );
+            }
+
+            return [$amountReceived, $advanceBalanceBefore];
+        });
+        $staff->refresh();
 
         $data = $this->staffDocumentContext($staff);
         $data['amountReceived'] = $amountReceived;
         $data['hoursWorked'] = $hoursWorked;
+        $data['repaymentAmount'] = $repaymentAmount;
+        $data['advanceBalanceBefore'] = $advanceBalanceBefore;
+        $data['remainingAdvanceAmount'] = (int) $staff->remaining_salary_advance_balance;
         $data['isVacataire'] = $isVacataire;
         $data['monthlySalary'] = $staff->monthly_salary;
         $data['hourlyRate'] = $staff->hourly_rate;
@@ -794,8 +889,84 @@ class StaffController extends Controller
         return view('staff.documents.pay-slip', $data);
     }
 
+    private function paySlipValidationRules(bool $isVacataire): array
+    {
+        return array_merge(
+            $isVacataire
+                ? ['hours_worked' => ['required', 'numeric', 'min:0']]
+                : ['period' => ['required', 'date_format:Y-m']],
+            [
+                'repay_advance' => ['sometimes', 'boolean'],
+                'repayment_amount' => ['nullable', 'integer', 'min:0', 'required_if:repay_advance,1'],
+            ]
+        );
+    }
+
+    private function validateSalaryDeductionAmount(int $amount, int $balance, float $grossAmount): void
+    {
+        $maximum = min($balance, (int) floor(max(0, $grossAmount)));
+
+        if ($amount > $maximum) {
+            throw ValidationException::withMessages([
+                'repayment_amount' => 'Le montant ne peut dépasser le solde restant ni le salaire brut.',
+            ]);
+        }
+    }
+
+    private function recordSalaryDeductionRepayments(
+        Staff $staff,
+        int $amount,
+        float $grossAmount,
+        ?string $period
+    ): int {
+        $advances = SalaryAdvance::query()
+            ->where('staff_id', $staff->id)
+            ->orderBy('issued_on')
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        $repaidByAdvance = SalaryAdvanceRepayment::query()
+            ->whereIn('salary_advance_id', $advances->modelKeys())
+            ->selectRaw('salary_advance_id, SUM(amount) as total_repaid')
+            ->groupBy('salary_advance_id')
+            ->pluck('total_repaid', 'salary_advance_id');
+
+        $balances = $advances->mapWithKeys(fn (SalaryAdvance $advance): array => [
+            $advance->id => max(0, (int) $advance->amount - (int) ($repaidByAdvance[$advance->id] ?? 0)),
+        ]);
+        $balanceBefore = (int) $balances->sum();
+        $this->validateSalaryDeductionAmount($amount, $balanceBefore, $grossAmount);
+
+        $unallocatedAmount = $amount;
+        foreach ($advances as $advance) {
+            $repayment = min($unallocatedAmount, (int) $balances[$advance->id]);
+            if ($repayment < 1) {
+                continue;
+            }
+
+            $entry = $advance->repayments()->create([
+                'amount' => $repayment,
+                'repaid_on' => today()->toDateString(),
+                'payment_method' => 'salary_deduction',
+                'reference' => 'Bulletin de paie' . ($period ? ' - ' . $period : ''),
+                'notes' => 'Retenue enregistrée lors de la génération du bulletin de paie.',
+                'recorded_by' => Auth::id(),
+            ]);
+            AuditLog::log('salary_advance_repayment_created', $entry, [], $entry->toArray());
+
+            $unallocatedAmount -= $repayment;
+            if ($unallocatedAmount === 0) {
+                break;
+            }
+        }
+
+        return $balanceBefore;
+    }
+
     public function annualPaySlip(Staff $staff)
     {
+        $this->ensureEconomeSalaryScope($staff);
         $data = $this->staffDocumentContext($staff);
         $activeYear = $data['activeYear'];
         $start = $activeYear?->start_date ? $activeYear->start_date->copy()->startOfMonth() : now()->copy()->startOfYear();
@@ -842,6 +1013,7 @@ class StaffController extends Controller
 
     public function updateSalary(Request $request, Staff $staff)
     {
+        $this->ensureEconomeSalaryScope($staff);
         $data = $request->validate([
             'monthly_salary' => ['nullable', 'numeric', 'min:0'],
             'hourly_rate'    => ['nullable', 'numeric', 'min:0'],
@@ -884,6 +1056,11 @@ class StaffController extends Controller
             'user_option', 'new_user_name', 'new_user_email',
             'new_user_password', 'new_user_role',
         ]);
+
+        if ($this->isRestrictedEconome()) {
+            unset($data['monthly_salary'], $data['hourly_rate'], $data['period_rate'], $data['contract_type']);
+        }
+
         $data['is_active'] = $request->boolean('is_active');
 
         $newPhotoPath = null;
@@ -1014,6 +1191,7 @@ class StaffController extends Controller
     // ── DÉSACTIVATION (soft delete) ─────────────────────────────────────────
     public function destroy(Staff $staff)
     {
+        /** @var User $authUser */
         $authUser = Auth::user();
         $name = $staff->full_name;
         $user = $staff->user;
@@ -1087,13 +1265,46 @@ class StaffController extends Controller
             ->get();
 
         $roles = $this->allowedAccountRoles($authUser);
+        $contractLabels = Staff::contractLabels();
+        if ($this->isRestrictedEconome()) {
+            $contractLabels = array_intersect_key($contractLabels, array_flip(self::ECONOME_SALARY_CONTRACTS));
+        }
 
         return compact('availableUsers', 'roles') + [
             'sections'       => \App\Models\Section::orderBy('name')->get(),
             'positionLabels' => $this->allowedPositionLabels($authUser),
-            'contractLabels' => Staff::contractLabels(),
+            'contractLabels' => $contractLabels,
             'diplomas'       => Staff::DIPLOMAS,
+            'canManageSalaryAmounts' => ! $this->isRestrictedEconome(),
+            'canManageStaffRecords' => $this->canManageStaffRecords(),
         ];
+    }
+
+    private function canManageStaffRecords(): bool
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+
+        return $user?->can('manage-staff')
+            && (! $user->hasRole('econome') || $user->hasAnyRole(['super-admin', 'directeur', 'fondateur', 'censeur']));
+    }
+
+    private function isRestrictedEconome(): bool
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+
+        return $user?->hasRole('econome')
+            && ! $user->hasAnyRole(['super-admin', 'directeur', 'fondateur', 'censeur']);
+    }
+
+    private function ensureEconomeSalaryScope(Staff $staff): void
+    {
+        abort_unless(
+            ! $this->isRestrictedEconome()
+                || in_array($staff->contract_type, self::ECONOME_SALARY_CONTRACTS, true),
+            403
+        );
     }
 
     private function resolveUserId(StoreStaffRequest $request): ?int
