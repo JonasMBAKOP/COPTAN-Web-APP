@@ -123,15 +123,15 @@
     .bulletin-page .coptan-stats-primary .stat-metric > span:last-child {
         border: 1px solid var(--bleu); padding: 1px 4px; border-radius: 2px; white-space: nowrap;
     }
-    .bulletin-page { min-height: 0; padding-bottom: 4mm; }
+    .bulletin-page { min-height: 0; padding-bottom: 3mm; }
     .bulletin-page .signatures-row { position: relative; }
-    .bulletin-page .principal-signature-block { position: relative; min-height: 28mm; }
+    .bulletin-page .principal-signature-block { position: relative; min-height: 26mm; }
     .bulletin-page .principal-signature-block .authority-seal {
         position: absolute !important;
         width: 42mm !important;
         height: 42mm !important;
         right: -1mm;
-        bottom: -7mm;
+        bottom: -3mm;
         margin: 0 !important;
         z-index: 5;
         opacity: .94;
