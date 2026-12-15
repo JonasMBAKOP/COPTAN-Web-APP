@@ -53,6 +53,18 @@ In order to ensure that the Laravel community is welcoming to all, please review
 
 If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
 
+## Génération des bulletins et livrets en masse
+
+Les générations sont traitées dans la queue database pour éviter de garder la requête web ouverte pendant tout le calcul. En production, définir `QUEUE_CONNECTION=database` et `DB_QUEUE_RETRY_AFTER=1860`.
+
+Configurez un processus persistant avec :
+
+```bash
+php artisan queue:work database --queue=documents,default --sleep=2 --tries=1 --timeout=1800
+```
+
+Si l’hébergement ne permet pas de processus persistants, planifiez cette commande avec `--stop-when-empty` au moyen d’une tâche cron. Sans worker, les tâches restent en attente; la page de suivi l’indique.
+
 ## License
 
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
