@@ -19,6 +19,10 @@ use Throwable;
 
 class GenerateBulkDocumentExport implements ShouldQueue
 {
+    private const APPEND_BATCH_SIZE = 5;
+
+    private const PROGRESS_UPDATE_INTERVAL = 5;
+
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 1;
@@ -44,7 +48,14 @@ class GenerateBulkDocumentExport implements ShouldQueue
                 'class_group_id' => $classGroup->id,
                 'academic_year_id' => $classGroup->academic_year_id,
                 'status' => StudentEnrollment::STATUS_ACTIVE,
-            ])->with('student');
+            ])->with([
+                'student',
+                'classGroup.level.section',
+                'classGroup.academicYear',
+                'classGroup.titularStaff',
+                'academicYear',
+                'selectedClassSubjects',
+            ]);
             if ($export->student_ids !== null) {
                 $query->whereIn('id', $export->student_ids);
             }
@@ -104,7 +115,10 @@ class GenerateBulkDocumentExport implements ShouldQueue
             }
 
             $generatedDocuments = 0;
+            $pendingPages = '';
+            $pendingPageCount = 0;
             foreach ($enrollments as $index => $enrollment) {
+                $processed = $index + 1;
                 if ($isBulletinExport || $isHonorRollExport) {
                     $document = $bulletinController->buildBulletinData(
                         $enrollment,
@@ -117,7 +131,9 @@ class GenerateBulkDocumentExport implements ShouldQueue
                     if ($isHonorRollExport) {
                         $average = $document['average'];
                         if ($average === null || $average < BulletinController::HONOR_ROLL_MINIMUM) {
-                            $export->update(['processed_students' => $index + 1]);
+                            if ($processed % self::PROGRESS_UPDATE_INTERVAL === 0 || $processed === $total) {
+                                $export->update(['processed_students' => $processed]);
+                            }
                             continue;
                         }
 
@@ -129,11 +145,24 @@ class GenerateBulkDocumentExport implements ShouldQueue
                     $document = $livretController->buildLivretData($enrollment);
                     $page = view('livrets.partials.livret-page', $document + ['forPdf' => false])->render();
                 }
-                if (! Storage::disk('local')->append($path, $page)) {
-                    throw new \RuntimeException('Une page n’a pas pu être ajoutée au document.');
+
+                $pendingPages .= $page;
+                $pendingPageCount++;
+                if ($pendingPageCount >= self::APPEND_BATCH_SIZE) {
+                    if (! Storage::disk('local')->append($path, $pendingPages)) {
+                        throw new \RuntimeException('Un groupe de pages n’a pas pu être ajouté au document.');
+                    }
+                    $pendingPages = '';
+                    $pendingPageCount = 0;
                 }
                 $generatedDocuments++;
-                $export->update(['processed_students' => $index + 1]);
+                if ($processed % self::PROGRESS_UPDATE_INTERVAL === 0 || $processed === $total) {
+                    $export->update(['processed_students' => $processed]);
+                }
+            }
+
+            if ($pendingPages !== '' && ! Storage::disk('local')->append($path, $pendingPages)) {
+                throw new \RuntimeException('Le dernier groupe de pages n’a pas pu être ajouté au document.');
             }
 
             if ($isHonorRollExport && $generatedDocuments === 0) {

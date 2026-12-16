@@ -20,6 +20,7 @@ use App\Models\Staff;
 use App\Services\GradeCalculationService;
 use App\Support\InlineImage;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\URL;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\Auth;
@@ -27,6 +28,18 @@ use Illuminate\Support\Facades\Storage;
 
 class BulletinController extends Controller
 {
+    private ?array $commonDocumentData = null;
+
+    private array $classSizes = [];
+
+    private array $classSubjectStatisticsCache = [];
+
+    private array $sequencesById = [];
+
+    private array $councilDecisionsByLevel = [];
+
+    private ?array $inlineSchoolImagesCache = null;
+
     public const HONOR_ROLL_MINIMUM = 12;
 
     public const ENCOURAGEMENT_MINIMUM = 14;
@@ -302,7 +315,7 @@ class BulletinController extends Controller
         bool $forPdf = false,
         bool $inlineImages = false
     ): array {
-        $enrollment->load([
+        $enrollment->loadMissing([
             'student',
             'classGroup.level.section',
             'classGroup.academicYear',
@@ -311,17 +324,20 @@ class BulletinController extends Controller
         ]);
 
         $classGroup = $enrollment->classGroup;
-        $selectedSubjectIds = $enrollment->isEligibleForSubjectSelection()
-            ? $enrollment->selectedClassSubjects()->pluck('class_subjects.id')
-            : collect();
-        $school     = \App\Models\SchoolSetting::instance();
-        $phones     = \App\Models\SchoolPhone::orderByDesc('is_primary')->get();
-        $agreements = \App\Models\SchoolAgreement::orderBy('cycle')->get();
-
-        $principalName = $this->principalName();
+        $selectedSubjectIds = collect();
+        if ($enrollment->isEligibleForSubjectSelection()) {
+            $enrollment->loadMissing('selectedClassSubjects');
+            $selectedSubjectIds = $enrollment->selectedClassSubjects->pluck('id');
+        }
+        $commonData = $this->commonDocumentData();
+        $school = $commonData['school'];
+        $phones = $commonData['phones'];
+        $agreements = $commonData['agreements'];
+        $principalName = $commonData['principalName'];
+        $inlineSchoolImages = $inlineImages ? $this->inlineSchoolImages($school) : null;
 
         if ($type === 'sequentiel') {
-            $sequence  = Sequence::with('trimester.sequences')->find($sequenceId);
+            $sequence = $this->sequenceForBulletin($sequenceId);
             abort_if(
                 !$sequence || !$this->sequencesForClassGroup($classGroup, $sequence->trimester?->sequences ?? collect())->contains('id', $sequence->id),
                 422,
@@ -351,7 +367,8 @@ class BulletinController extends Controller
             $distinction = $this->getDistinction($average);
 
         } elseif ($type === 'trimestriel') {
-            $trimester  = Trimester::with('sequences')->find($trimesterId);
+            $yearTrimesters = $this->calc->trimestersForAcademicYear((int) $classGroup->academic_year_id);
+            $trimester = $yearTrimesters->firstWhere('id', $trimesterId);
             $sequences  = $this->sequencesForClassGroup($classGroup, $trimester->sequences);
             $sequences->each(fn ($sequence) => $sequence->setRelation('trimester', $trimester));
 
@@ -376,26 +393,23 @@ class BulletinController extends Controller
 
             $previousAverages = [];
             if ($trimester->number >= 2) {
-                $tri1 = Trimester::where('academic_year_id', $classGroup->academic_year_id)->where('number', 1)->first();
+                $tri1 = $yearTrimesters->firstWhere('number', 1);
                 if ($tri1) {
                     $previousAverages['TRIM 1'] = $this->calc->trimesterAverage($enrollment, $tri1);
                 }
             }
             if ($trimester->number >= 3) {
-                $tri2 = Trimester::where('academic_year_id', $classGroup->academic_year_id)->where('number', 2)->first();
+                $tri2 = $yearTrimesters->firstWhere('number', 2);
                 if ($tri2) {
                     $previousAverages['TRIM 2'] = $this->calc->trimesterAverage($enrollment, $tri2);
                 }
             }
 
-            $council     = CouncilDecision::active()
-                ->forLevel($classGroup->level)->first();
+            $council = $this->councilDecisionForLevel($classGroup->level);
             $distinction = $this->getDistinction($average);
 
         } else { // annuel
-            $trimesters = Trimester::where('academic_year_id', $classGroup->academic_year_id)
-                ->with('sequences')
-                ->orderBy('number')->get();
+            $trimesters = $this->calc->trimestersForAcademicYear((int) $classGroup->academic_year_id);
 
             $details = $this->buildYearSubjectDetails($classGroup, $enrollment, $trimesters);
             $average  = $this->calc->yearAverage($enrollment);
@@ -416,8 +430,7 @@ class BulletinController extends Controller
                 $previousAverages['TRIM ' . $tri->number] = $this->calc->trimesterAverage($enrollment, $tri);
             }
 
-            $council     = CouncilDecision::active()
-                ->forLevel($classGroup->level)->first();
+            $council = $this->councilDecisionForLevel($classGroup->level);
             $distinction = $this->getDistinction($average);
         }
 
@@ -427,11 +440,7 @@ class BulletinController extends Controller
             })->values();
         }
 
-        $classSize = StudentEnrollment::where([
-            'class_group_id'   => $classGroup->id,
-            'academic_year_id' => $classGroup->academic_year_id,
-            'status'           => 'active',
-        ])->count();
+        $classSize = $this->classSize($classGroup);
 
         return [
             'enrollment'   => $enrollment,
@@ -453,6 +462,8 @@ class BulletinController extends Controller
                 ? \App\Models\AppreciationScale::forGrade($average) : null,
             'studentPhoto'  => $this->studentPhotoPath($enrollment->student, $forPdf, $inlineImages),
             'inlineImages' => $inlineImages,
+            'inlineSchoolLogo' => $inlineSchoolImages['logo'] ?? null,
+            'inlineSchoolSeal' => $inlineSchoolImages['seal'] ?? null,
             'honorRollMinimum' => self::HONOR_ROLL_MINIMUM,
             'encouragementMinimum' => self::ENCOURAGEMENT_MINIMUM,
             'congratulationsMinimum' => self::CONGRATULATIONS_MINIMUM,
@@ -479,46 +490,29 @@ class BulletinController extends Controller
 
     private function buildTrimesterSubjectDetails($classGroup, $enrollment, $sequences)
     {
-        $classSubjects = $classGroup->classSubjects()
-            ->where('is_active', true)
-            ->with(['subject', 'teacherAssignments.staff'])
-            ->get();
-
-        $allEnrollments = StudentEnrollment::where([
-            'class_group_id'   => $classGroup->id,
-            'academic_year_id' => $classGroup->academic_year_id,
-            'status'           => 'active',
-        ])->get();
+        $classSubjects = $this->calc->classSubjectsForGroup($classGroup);
+        $allEnrollments = $this->calc->enrollmentsForClassGroup($classGroup);
+        $gradesBySequence = $sequences->mapWithKeys(fn ($sequence) => [
+            $sequence->id => $this->calc->sequenceGrades($enrollment, $sequence),
+        ]);
 
         $teacherMap = $classSubjects->mapWithKeys(fn($cs) => [
             $cs->id => $this->formatTeacherName($cs->teacherAssignments->first()?->staff),
         ])->toArray();
 
-        return $classSubjects->map(function($cs) use ($enrollment, $sequences, $teacherMap, $allEnrollments) {
-            $seqGrades = $sequences->map(fn($seq) => Grade::where([
-                'student_enrollment_id' => $enrollment->id,
-                'class_subject_id'      => $cs->id,
-                'sequence_id'           => $seq->id,
-            ])->first());
-
-            $avg = $this->calc->calculateTrimesterSubjectGrade($enrollment->id, $cs->id, $sequences);
-
-            // Calculer les statistiques de la classe pour ce trimestre
-            $classGrades = $allEnrollments->map(function($enr) use ($cs, $sequences) {
-                return $this->calc->calculateTrimesterSubjectGrade($enr->id, $cs->id, $sequences);
-            })->filter(fn($g) => $g !== null)->values();
-
-            $min = $classGrades->min();
-            $max = $classGrades->max();
-            $successCount = $classGrades->filter(fn($g) => $g >= 10)->count();
-            $successRate = $classGrades->count() > 0 ? round(($successCount / $classGrades->count()) * 100, 2) : 0;
-
-            $rank = null;
-            if ($avg !== null) {
-                $sorted = $classGrades->sortDesc()->values();
-                $rankIdx = $sorted->search($avg);
-                $rank = $rankIdx !== false ? $rankIdx + 1 : null;
-            }
+        return $classSubjects->map(function ($cs) use ($classGroup, $enrollment, $sequences, $teacherMap, $allEnrollments, $gradesBySequence) {
+            $sequenceIds = $sequences->pluck('id')->implode(',');
+            $stats = $this->classSubjectStatistics(
+                'trimester:' . $classGroup->id . ':' . $classGroup->academic_year_id . ':' . $cs->id . ':' . $sequenceIds,
+                $allEnrollments,
+                fn (StudentEnrollment $item) => $this->calc->calculateTrimesterSubjectGrade(
+                    (int) $item->id,
+                    (int) $cs->id,
+                    $sequences
+                )
+            );
+            $avg = $stats['grades_by_enrollment'][$enrollment->id] ?? null;
+            $seqGrades = $sequences->map(fn ($sequence) => $gradesBySequence[$sequence->id][$cs->id] ?? null);
 
             return [
                 'class_subject_id' => $cs->id,
@@ -529,75 +523,103 @@ class BulletinController extends Controller
                 'grade'        => $avg,
                 'total'        => $avg !== null ? round($avg * $cs->coefficient, 2) : null,
                 'is_absent'    => false,
-                'rank'         => $rank,
-                'class_size'   => $classGrades->count(),
-                'min'          => $min,
-                'max'          => $max,
-                'success_rate' => $successRate,
+                'rank'         => $stats['rank_by_enrollment'][$enrollment->id] ?? null,
+                'class_size'   => $stats['class_size'],
+                'min'          => $stats['min'],
+                'max'          => $stats['max'],
+                'success_rate' => $stats['success_rate'],
                 'appreciation' => $avg !== null
                     ? \App\Models\AppreciationScale::forGrade($avg) : null,
             ];
         });
     }
 
+    private function classSubjectStatistics(string $key, Collection $enrollments, callable $averageForEnrollment): array
+    {
+        if (array_key_exists($key, $this->classSubjectStatisticsCache)) {
+            return $this->classSubjectStatisticsCache[$key];
+        }
+
+        $gradesByEnrollment = $enrollments->mapWithKeys(fn (StudentEnrollment $item) => [
+            $item->id => $averageForEnrollment($item),
+        ]);
+        $classGrades = $gradesByEnrollment->filter(fn ($grade) => $grade !== null)->values();
+        $sortedGrades = $classGrades->sortDesc()->values();
+        $rankByGrade = [];
+
+        foreach ($sortedGrades as $index => $grade) {
+            $gradeKey = (string) $grade;
+            if (! array_key_exists($gradeKey, $rankByGrade)) {
+                $rankByGrade[$gradeKey] = $index + 1;
+            }
+        }
+
+        $rankByEnrollment = $gradesByEnrollment->mapWithKeys(fn ($grade, $enrollmentId) => [
+            $enrollmentId => $grade === null ? null : ($rankByGrade[(string) $grade] ?? null),
+        ])->all();
+        $successCount = $classGrades->filter(fn ($grade) => $grade >= 10)->count();
+
+        return $this->classSubjectStatisticsCache[$key] = [
+            'grades_by_enrollment' => $gradesByEnrollment->all(),
+            'rank_by_enrollment' => $rankByEnrollment,
+            'class_size' => $classGrades->count(),
+            'min' => $classGrades->min(),
+            'max' => $classGrades->max(),
+            'success_rate' => $classGrades->count() > 0
+                ? round(($successCount / $classGrades->count()) * 100, 2)
+                : 0,
+        ];
+    }
+
     private function buildYearSubjectDetails($classGroup, $enrollment, $trimesters)
     {
-        $classSubjects = $classGroup->classSubjects()
-            ->where('is_active', true)
-            ->with(['subject', 'teacherAssignments.staff'])
-            ->get();
-
-        $allEnrollments = StudentEnrollment::where([
-            'class_group_id'   => $classGroup->id,
-            'academic_year_id' => $classGroup->academic_year_id,
-            'status'           => 'active',
-        ])->get();
+        $classSubjects = $this->calc->classSubjectsForGroup($classGroup);
+        $allEnrollments = $this->calc->enrollmentsForClassGroup($classGroup);
+        $sequencesByTrimester = $trimesters->mapWithKeys(fn ($trimester) => [
+            $trimester->id => $this->sequencesForClassGroup($classGroup, $trimester->sequences),
+        ]);
+        $periodKey = $trimesters->map(fn ($trimester) =>
+            $trimester->id . ':' . $sequencesByTrimester[$trimester->id]->pluck('id')->implode(',')
+        )->implode('|');
 
         $teacherMap = $classSubjects->mapWithKeys(fn($cs) => [
             $cs->id => $this->formatTeacherName($cs->teacherAssignments->first()?->staff),
         ])->toArray();
 
-        return $classSubjects->map(function($cs) use ($classGroup, $enrollment, $trimesters, $teacherMap, $allEnrollments) {
-            $trimesterAverages = $trimesters->map(function($tri) use ($classGroup, $enrollment, $cs) {
-                return $this->calc->calculateTrimesterSubjectGrade(
-                    $enrollment->id,
-                    $cs->id,
-                    $this->sequencesForClassGroup($classGroup, $tri->sequences)
-                );
-            });
+        return $classSubjects->map(function ($cs) use ($classGroup, $enrollment, $trimesters, $sequencesByTrimester, $periodKey, $teacherMap, $allEnrollments) {
+            $trimesterAverages = $trimesters->map(fn ($trimester) =>
+                $this->calc->calculateTrimesterSubjectGrade(
+                    (int) $enrollment->id,
+                    (int) $cs->id,
+                    $sequencesByTrimester[$trimester->id]
+                )
+            );
 
             $validTrimesterAverages = $trimesterAverages->filter(fn($v) => $v !== null);
             $avg = $validTrimesterAverages->count() > 0
                 ? round($validTrimesterAverages->avg(), 2)
                 : null;
 
-            // Calculer les statistiques de la classe pour l'année
-            $classGrades = $allEnrollments->map(function($enr) use ($classGroup, $cs, $trimesters) {
+            $stats = $this->classSubjectStatistics(
+                'year:' . $classGroup->id . ':' . $classGroup->academic_year_id . ':' . $cs->id . ':' . $periodKey,
+                $allEnrollments,
+                function (StudentEnrollment $item) use ($cs, $trimesters, $sequencesByTrimester) {
                 $triAvgs = [];
-                foreach ($trimesters as $tri) {
+                foreach ($trimesters as $trimester) {
                     $triAvg = $this->calc->calculateTrimesterSubjectGrade(
-                        $enr->id,
-                        $cs->id,
-                        $this->sequencesForClassGroup($classGroup, $tri->sequences)
+                        (int) $item->id,
+                        (int) $cs->id,
+                        $sequencesByTrimester[$trimester->id]
                     );
                     if ($triAvg !== null) {
                         $triAvgs[] = $triAvg;
                     }
                 }
-                return count($triAvgs) > 0 ? round(array_sum($triAvgs) / count($triAvgs), 2) : null;
-            })->filter(fn($g) => $g !== null)->values();
-
-            $min = $classGrades->min();
-            $max = $classGrades->max();
-            $successCount = $classGrades->filter(fn($g) => $g >= 10)->count();
-            $successRate = $classGrades->count() > 0 ? round(($successCount / $classGrades->count()) * 100, 2) : 0;
-
-            $rank = null;
-            if ($avg !== null) {
-                $sorted = $classGrades->sortDesc()->values();
-                $rankIdx = $sorted->search($avg);
-                $rank = $rankIdx !== false ? $rankIdx + 1 : null;
-            }
+                return count($triAvgs) > 0
+                    ? round(array_sum($triAvgs) / count($triAvgs), 2)
+                    : null;
+                }
+            );
 
             return [
                 'class_subject_id'   => $cs->id,
@@ -608,11 +630,11 @@ class BulletinController extends Controller
                 'grade'               => $avg,
                 'total'               => $avg !== null ? round($avg * $cs->coefficient, 2) : null,
                 'is_absent'           => false,
-                'rank'                => $rank,
-                'class_size'          => $classGrades->count(),
-                'min'                 => $min,
-                'max'                 => $max,
-                'success_rate'        => $successRate,
+                'rank'                => $stats['rank_by_enrollment'][$enrollment->id] ?? null,
+                'class_size'          => $stats['class_size'],
+                'min'                 => $stats['min'],
+                'max'                 => $stats['max'],
+                'success_rate'        => $stats['success_rate'],
                 'appreciation'        => $avg !== null
                     ? \App\Models\AppreciationScale::forGrade($avg) : null,
             ];
@@ -705,6 +727,8 @@ class BulletinController extends Controller
 
     public function sortEnrollmentsByMerit($enrollments, $classGroup, string $type, ?int $sequenceId, ?int $trimesterId)
     {
+        $this->calc->enrollmentsForClassGroup($classGroup);
+
         return $this->averageRowsByMerit($enrollments, $classGroup, $type, $sequenceId, $trimesterId)
             ->pluck('enrollment')
             ->values();
@@ -849,6 +873,74 @@ class BulletinController extends Controller
         ];
     }
 
+    private function commonDocumentData(): array
+    {
+        return $this->commonDocumentData ??= [
+            'school' => \App\Models\SchoolSetting::instance(),
+            'phones' => \App\Models\SchoolPhone::orderByDesc('is_primary')->get(),
+            'agreements' => \App\Models\SchoolAgreement::orderBy('cycle')->get(),
+            'principalName' => $this->principalName(),
+        ];
+    }
+
+    private function inlineSchoolImages($school): array
+    {
+        return $this->inlineSchoolImagesCache ??= [
+            'logo' => $school->logo
+                ? (InlineImage::fromPublicDisk($school->logo) ?? $this->fallbackInlineLogo())
+                : $this->fallbackInlineLogo(),
+            'seal' => $school->signature_seal
+                ? InlineImage::fromPublicDisk($school->signature_seal)
+                : null,
+        ];
+    }
+
+    private function fallbackInlineLogo(): ?string
+    {
+        $fallbackPath = public_path('images/logo.jpg');
+
+        return file_exists($fallbackPath)
+            ? InlineImage::fromAbsolutePath($fallbackPath)
+            : null;
+    }
+
+    private function sequenceForBulletin(?int $sequenceId): ?Sequence
+    {
+        if ($sequenceId === null) {
+            return null;
+        }
+
+        if (! array_key_exists($sequenceId, $this->sequencesById)) {
+            $this->sequencesById[$sequenceId] = Sequence::with('trimester.sequences')->find($sequenceId);
+        }
+
+        return $this->sequencesById[$sequenceId];
+    }
+
+    private function councilDecisionForLevel($level): ?CouncilDecision
+    {
+        $levelId = (int) $level->id;
+
+        if (! array_key_exists($levelId, $this->councilDecisionsByLevel)) {
+            $this->councilDecisionsByLevel[$levelId] = CouncilDecision::active()
+                ->forLevel($level)
+                ->first();
+        }
+
+        return $this->councilDecisionsByLevel[$levelId];
+    }
+
+    private function classSize(ClassGroup $classGroup): int
+    {
+        $key = $classGroup->id . ':' . $classGroup->academic_year_id;
+
+        return $this->classSizes[$key] ??= StudentEnrollment::where([
+            'class_group_id' => $classGroup->id,
+            'academic_year_id' => $classGroup->academic_year_id,
+            'status' => StudentEnrollment::STATUS_ACTIVE,
+        ])->count();
+    }
+
     private function principalName(): string
     {
         $principalName = \App\Models\Staff::whereHas('positions', function ($query) {
@@ -866,59 +958,35 @@ class BulletinController extends Controller
 
     private function trimesterRank($classGroup, $enrollment, $trimester): array
     {
-        $enrollments = StudentEnrollment::where([
-            'class_group_id'   => $classGroup->id,
-            'academic_year_id' => $classGroup->academic_year_id,
-            'status'           => 'active',
-        ])->get();
-
-        $averages = $enrollments->map(fn($e) => [
-            'id'  => $e->id,
-            'avg' => $this->calc->trimesterAverage($e, $trimester),
-        ])->filter(fn($a) => $a['avg'] !== null)->sortByDesc('avg')->values();
-
-        $rank = $averages->search(fn($a) => $a['id'] === $enrollment->id);
-
-        $successCount = $averages->filter(fn($a) => $a['avg'] >= 10)->count();
-        $successRate = $averages->count() > 0 ? round(($successCount / $averages->count()) * 100, 2) : 0;
+        $summary = $this->calc->trimesterRank($classGroup, $enrollment, $trimester);
 
         return [
-            'rank'          => $rank !== false ? $rank + 1 : null,
-            'class_size'    => $enrollments->count(),
-            'class_average' => $averages->avg('avg') ? round($averages->avg('avg'), 2) : null,
-            'highest'       => $averages->max('avg'),
-            'lowest'        => $averages->min('avg'),
-            'averages_count'=> $successCount,
-            'success_rate'  => $successRate,
+            'rank' => $summary['rank'],
+            'class_size' => $summary['class_size'],
+            'class_average' => $summary['class_average']
+                ? round($summary['class_average'], 2)
+                : null,
+            'highest' => $summary['highest'],
+            'lowest' => $summary['lowest'],
+            'averages_count' => $summary['averages_count'],
+            'success_rate' => $summary['success_rate'],
         ];
     }
 
     private function yearRank($classGroup, $enrollment): array
     {
-        $enrollments = StudentEnrollment::where([
-            'class_group_id'   => $classGroup->id,
-            'academic_year_id' => $classGroup->academic_year_id,
-            'status'           => 'active',
-        ])->get();
-
-        $averages = $enrollments->map(fn($e) => [
-            'id'  => $e->id,
-            'avg' => $this->calc->yearAverage($e),
-        ])->filter(fn($a) => $a['avg'] !== null)->sortByDesc('avg')->values();
-
-        $rank = $averages->search(fn($a) => $a['id'] === $enrollment->id);
-
-        $successCount = $averages->filter(fn($a) => $a['avg'] >= 10)->count();
-        $successRate = $averages->count() > 0 ? round(($successCount / $averages->count()) * 100, 2) : 0;
+        $summary = $this->calc->yearRank($classGroup, $enrollment);
 
         return [
-            'rank'          => $rank !== false ? $rank + 1 : null,
-            'class_size'    => $enrollments->count(),
-            'class_average' => $averages->avg('avg') ? round($averages->avg('avg'), 2) : null,
-            'highest'       => $averages->max('avg'),
-            'lowest'        => $averages->min('avg'),
-            'averages_count'=> $successCount,
-            'success_rate'  => $successRate,
+            'rank' => $summary['rank'],
+            'class_size' => $summary['class_size'],
+            'class_average' => $summary['class_average']
+                ? round($summary['class_average'], 2)
+                : null,
+            'highest' => $summary['highest'],
+            'lowest' => $summary['lowest'],
+            'averages_count' => $summary['averages_count'],
+            'success_rate' => $summary['success_rate'],
         ];
     }
 

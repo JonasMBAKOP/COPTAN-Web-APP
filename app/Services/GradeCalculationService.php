@@ -17,12 +17,100 @@ class GradeCalculationService
 
     private array $classGradesBySubjectSequence = [];
 
-    private function gradesForEnrollment(int $enrollmentId): Collection
+    private array $sequenceAverages = [];
+
+    private array $trimesterSubjectAverages = [];
+
+    private array $trimesterAverages = [];
+
+    private array $yearAverages = [];
+
+    private array $selectedSubjectIdsByEnrollment = [];
+
+    private array $classSubjectsByGroup = [];
+
+    private array $classEnrollmentsByGroup = [];
+
+    private array $enrollmentsById = [];
+
+    private array $trimestersByYear = [];
+
+    private array $sequenceRankSummaries = [];
+
+    private array $trimesterRankSummaries = [];
+
+    private array $yearRankSummaries = [];
+
+    private function activeClassSubjects(ClassGroup $classGroup): Collection
+    {
+        return $this->classSubjectsByGroup[$classGroup->id] ??= $classGroup->classSubjects()
+            ->where('is_active', true)
+            ->with(['subject.category', 'teacherAssignments.staff'])
+            ->get();
+    }
+
+    private function classEnrollments(ClassGroup $classGroup): Collection
+    {
+        $key = $classGroup->id . ':' . $classGroup->academic_year_id;
+
+        if (! array_key_exists($key, $this->classEnrollmentsByGroup)) {
+            $enrollments = StudentEnrollment::where([
+                'class_group_id' => $classGroup->id,
+                'academic_year_id' => $classGroup->academic_year_id,
+                'status' => StudentEnrollment::STATUS_ACTIVE,
+            ])->with([
+                'classGroup.level.section',
+                'grades.classSubject.subject',
+                'selectedClassSubjects',
+            ])->get();
+
+            foreach ($enrollments as $enrollment) {
+                $this->enrollmentsById[$enrollment->id] = $enrollment;
+            }
+
+            $this->classEnrollmentsByGroup[$key] = $enrollments;
+        }
+
+        return $this->classEnrollmentsByGroup[$key];
+    }
+
+    private function trimestersForYear(int $academicYearId): Collection
+    {
+        return $this->trimestersByYear[$academicYearId] ??= Trimester::where('academic_year_id', $academicYearId)
+            ->with(['sequences' => fn ($query) => $query->orderBy('number')])
+            ->orderBy('number')
+            ->get();
+    }
+
+    public function classSubjectsForGroup(ClassGroup $classGroup): Collection
+    {
+        return $this->activeClassSubjects($classGroup);
+    }
+
+    public function enrollmentsForClassGroup(ClassGroup $classGroup): Collection
+    {
+        return $this->classEnrollments($classGroup);
+    }
+
+    public function trimestersForAcademicYear(int $academicYearId): Collection
+    {
+        return $this->trimestersForYear($academicYearId);
+    }
+
+    private function gradesForEnrollment(int $enrollmentId, ?StudentEnrollment $enrollment = null): Collection
     {
         if (! array_key_exists($enrollmentId, $this->gradesByEnrollment)) {
-            $this->gradesByEnrollment[$enrollmentId] = Grade::where('student_enrollment_id', $enrollmentId)
-                ->with('classSubject.subject')
-                ->get()
+            $enrollment = $this->enrollmentsById[$enrollmentId] ?? $enrollment;
+            if ($enrollment && $enrollment->relationLoaded('grades')) {
+                $enrollment->loadMissing('grades.classSubject.subject');
+                $grades = $enrollment->grades;
+            } else {
+                $grades = Grade::where('student_enrollment_id', $enrollmentId)
+                    ->with('classSubject.subject')
+                    ->get();
+            }
+
+            $this->gradesByEnrollment[$enrollmentId] = $grades
                 ->keyBy(fn (Grade $grade) => $grade->class_subject_id . ':' . $grade->sequence_id);
         }
 
@@ -55,9 +143,14 @@ class GradeCalculationService
      */
     public function sequenceGrades(StudentEnrollment $enrollment, Sequence $sequence): Collection
     {
-        return $this->gradesForEnrollment((int) $enrollment->id)
+        return $this->gradesForEnrollment((int) $enrollment->id, $enrollment)
             ->filter(fn (Grade $grade) => (int) $grade->sequence_id === (int) $sequence->id)
             ->keyBy('class_subject_id');
+    }
+
+    public function gradesForStudentEnrollment(StudentEnrollment $enrollment): Collection
+    {
+        return $this->gradesForEnrollment((int) $enrollment->id, $enrollment);
     }
 
     /**
@@ -65,6 +158,11 @@ class GradeCalculationService
      */
     public function sequenceAverage(StudentEnrollment $enrollment, Sequence $sequence): ?float
     {
+        $key = $enrollment->id . ':' . $sequence->id;
+        if (array_key_exists($key, $this->sequenceAverages)) {
+            return $this->sequenceAverages[$key];
+        }
+
         $grades = $this->sequenceGrades($enrollment, $sequence);
         $selectedIds = $this->selectedSubjectIds($enrollment);
         $totalPoints = 0;
@@ -84,7 +182,9 @@ class GradeCalculationService
             $totalCoef   += $g->classSubject->coefficient;
         }
 
-        return $totalCoef > 0 ? round($totalPoints / $totalCoef, 2) : null;
+        return $this->sequenceAverages[$key] = $totalCoef > 0
+            ? round($totalPoints / $totalCoef, 2)
+            : null;
     }
 
     /**
@@ -92,6 +192,12 @@ class GradeCalculationService
      */
     public function calculateTrimesterSubjectGrade(int $enrollmentId, int $classSubjectId, Collection $sequences): ?float
     {
+        $sequenceIds = $sequences->pluck('id')->implode(',');
+        $key = $enrollmentId . ':' . $classSubjectId . ':' . $sequenceIds;
+        if (array_key_exists($key, $this->trimesterSubjectAverages)) {
+            return $this->trimesterSubjectAverages[$key];
+        }
+
         $grades = $sequences->map(fn ($sequence) =>
             $this->gradeForEnrollment($enrollmentId, $classSubjectId, (int) $sequence->id)
         );
@@ -101,7 +207,7 @@ class GradeCalculationService
         )->values();
 
         if ($validGrades->isEmpty()) {
-            return null;
+            return $this->trimesterSubjectAverages[$key] = null;
         }
 
         $filledCount = $validGrades->count();
@@ -135,12 +241,14 @@ class GradeCalculationService
                 $pointsSum += $ds2Val * 0.40;
             }
 
-            return $weightSum > 0 ? round($pointsSum / $weightSum, 2) : null;
+            return $this->trimesterSubjectAverages[$key] = $weightSum > 0
+                ? round($pointsSum / $weightSum, 2)
+                : null;
         }
 
         // Moyenne simple si 1 ou 2 évaluations
         $vals = $validGrades->pluck('grade')->map(fn($g) => (float)$g);
-        return round($vals->avg(), 2);
+        return $this->trimesterSubjectAverages[$key] = round($vals->avg(), 2);
     }
 
     /**
@@ -148,9 +256,14 @@ class GradeCalculationService
      */
     public function trimesterAverage(StudentEnrollment $enrollment, Trimester $trimester): ?float
     {
+        $key = $enrollment->id . ':' . $trimester->id;
+        if (array_key_exists($key, $this->trimesterAverages)) {
+            return $this->trimesterAverages[$key];
+        }
+
         $classGroup = $enrollment->classGroup;
         $sequences = $this->sequencesForEnrollment($enrollment, $trimester);
-        $classSubjects = $classGroup->classSubjects()->where('is_active', true)->get();
+        $classSubjects = $this->activeClassSubjects($classGroup);
         $selectedIds = $this->selectedSubjectIds($enrollment);
         if ($selectedIds) {
             $classSubjects = $classSubjects->whereIn('id', $selectedIds);
@@ -167,7 +280,9 @@ class GradeCalculationService
             }
         }
 
-        return $totalCoef > 0 ? round($totalPoints / $totalCoef, 2) : null;
+        return $this->trimesterAverages[$key] = $totalCoef > 0
+            ? round($totalPoints / $totalCoef, 2)
+            : null;
     }
 
     /**
@@ -175,12 +290,14 @@ class GradeCalculationService
      */
     public function yearAverage(StudentEnrollment $enrollment): ?float
     {
-        $trimesters = Trimester::where('academic_year_id', $enrollment->academic_year_id)
-            ->with('sequences')
-            ->orderBy('number')->get();
+        $key = $enrollment->id . ':' . $enrollment->academic_year_id;
+        if (array_key_exists($key, $this->yearAverages)) {
+            return $this->yearAverages[$key];
+        }
 
+        $trimesters = $this->trimestersForYear((int) $enrollment->academic_year_id);
         $classGroup = $enrollment->classGroup;
-        $classSubjects = $classGroup->classSubjects()->where('is_active', true)->get();
+        $classSubjects = $this->activeClassSubjects($classGroup);
         $selectedIds = $this->selectedSubjectIds($enrollment);
         if ($selectedIds) {
             $classSubjects = $classSubjects->whereIn('id', $selectedIds);
@@ -208,7 +325,9 @@ class GradeCalculationService
             }
         }
 
-        return $totalCoef > 0 ? round($totalPoints / $totalCoef, 2) : null;
+        return $this->yearAverages[$key] = $totalCoef > 0
+            ? round($totalPoints / $totalCoef, 2)
+            : null;
     }
 
     /**
@@ -241,17 +360,10 @@ class GradeCalculationService
         StudentEnrollment $enrollment,
         Sequence $sequence
     ): Collection {
-        $classSubjects = $classGroup->classSubjects()
-            ->where('is_active', true)
-            ->with(['subject', 'teacherAssignments.staff'])
-            ->orderBy('subject_id')
-            ->get();
-
-        $allEnrollments = StudentEnrollment::where([
-            'class_group_id'   => $classGroup->id,
-            'academic_year_id' => $classGroup->academic_year_id,
-            'status'           => 'active',
-        ])->get();
+        $classSubjects = $this->activeClassSubjects($classGroup)
+            ->sortBy('subject_id')
+            ->values();
+        $allEnrollments = $this->classEnrollments($classGroup);
         $allEnrollmentIds = $allEnrollments->pluck('id');
 
         $details = collect();
@@ -324,15 +436,22 @@ class GradeCalculationService
     /** Return selected subjects, or null when the student uses the full class list. */
     private function selectedSubjectIds(StudentEnrollment $enrollment): ?Collection
     {
+        $enrollmentId = (int) $enrollment->id;
+        if (array_key_exists($enrollmentId, $this->selectedSubjectIdsByEnrollment)) {
+            return $this->selectedSubjectIdsByEnrollment[$enrollmentId];
+        }
+
         if (! $enrollment->isEligibleForSubjectSelection()) {
-            return null;
+            return $this->selectedSubjectIdsByEnrollment[$enrollmentId] = null;
         }
 
         $ids = $enrollment->relationLoaded('selectedClassSubjects')
             ? $enrollment->selectedClassSubjects->pluck('id')
             : $enrollment->selectedClassSubjects()->pluck('class_subjects.id');
 
-        return $ids->isNotEmpty() ? $ids : null;
+        return $this->selectedSubjectIdsByEnrollment[$enrollmentId] = $ids->isNotEmpty()
+            ? $ids
+            : null;
     }
 
     /**
@@ -340,69 +459,112 @@ class GradeCalculationService
      */
     public function classRank(ClassGroup $classGroup, StudentEnrollment $enrollment, Sequence $sequence): array
     {
-        $enrollments = StudentEnrollment::where([
-            'class_group_id'   => $classGroup->id,
-            'academic_year_id' => $classGroup->academic_year_id,
-            'status'           => 'active',
-        ])->get();
+        $key = $classGroup->id . ':' . $classGroup->academic_year_id . ':' . $sequence->id;
+        if (! array_key_exists($key, $this->sequenceRankSummaries)) {
+            $enrollments = $this->classEnrollments($classGroup);
+            $averages = $enrollments->map(fn ($item) => [
+                'enrollment_id' => $item->id,
+                'average' => $this->sequenceAverage($item, $sequence),
+            ])->filter(fn ($row) => $row['average'] !== null)
+                ->sortByDesc('average')
+                ->values();
+            $successCount = $averages->filter(fn ($row) => $row['average'] >= 10)->count();
 
-        $averages = $enrollments->map(fn($e) => [
-            'enrollment_id' => $e->id,
-            'average'       => $this->sequenceAverage($e, $sequence),
-        ])->filter(fn($a) => $a['average'] !== null)
-          ->sortByDesc('average')
-          ->values();
+            $this->sequenceRankSummaries[$key] = [
+                'ranks' => $averages->mapWithKeys(
+                    fn (array $row, int $index) => [$row['enrollment_id'] => $index + 1]
+                )->all(),
+                'summary' => [
+                    'class_size' => $enrollments->count(),
+                    'class_average' => $averages->avg('average') !== null
+                        ? round($averages->avg('average'), 2)
+                        : null,
+                    'highest' => $averages->max('average'),
+                    'lowest' => $averages->min('average'),
+                    'averages_count' => $successCount,
+                    'success_rate' => $averages->count() > 0
+                        ? round(($successCount / $averages->count()) * 100, 2)
+                        : 0,
+                ],
+            ];
+        }
 
-        $rank = $averages->search(fn($a) => $a['enrollment_id'] === $enrollment->id);
-        $rank = $rank !== false ? $rank + 1 : null;
-
-        $successCount = $averages->filter(fn($a) => $a['average'] >= 10)->count();
-        $successRate = $averages->count() > 0 ? round(($successCount / $averages->count()) * 100, 2) : 0;
-
-        return [
-            'rank'           => $rank,
-            'class_size'     => $enrollments->count(),
-            'class_average'  => $averages->avg('average') !== null
-                ? round($averages->avg('average'), 2) : null,
-            'highest'        => $averages->max('average'),
-            'lowest'         => $averages->min('average'),
-            'averages_count' => $successCount,
-            'success_rate'   => $successRate,
-        ];
+        return ['rank' => $this->sequenceRankSummaries[$key]['ranks'][$enrollment->id] ?? null]
+            + $this->sequenceRankSummaries[$key]['summary'];
     }
 
     public function trimesterRank(ClassGroup $classGroup, StudentEnrollment $enrollment, Trimester $trimester): array
     {
-        $enrollments = StudentEnrollment::where([
-            'class_group_id'   => $classGroup->id,
-            'academic_year_id' => $classGroup->academic_year_id,
-            'status'           => 'active',
-        ])->get();
+        $key = $classGroup->id . ':' . $classGroup->academic_year_id . ':' . $trimester->id;
+        if (! array_key_exists($key, $this->trimesterRankSummaries)) {
+            $enrollments = $this->classEnrollments($classGroup);
+            $averages = $enrollments->map(fn ($item) => [
+                'enrollment_id' => $item->id,
+                'average' => $this->trimesterAverage($item, $trimester),
+            ])->filter(fn ($row) => $row['average'] !== null)
+                ->sortByDesc('average')
+                ->values();
+            $successCount = $averages->filter(fn ($row) => $row['average'] >= 10)->count();
+            $classAverage = $averages->avg('average') !== null
+                ? round($averages->avg('average'), 2)
+                : null;
 
-        $averages = $enrollments->map(fn($e) => [
-            'enrollment_id' => $e->id,
-            'average'       => $this->trimesterAverage($e, $trimester),
-        ])->filter(fn($a) => $a['average'] !== null)
-          ->sortByDesc('average')
-          ->values();
+            $this->trimesterRankSummaries[$key] = [
+                'ranks' => $averages->mapWithKeys(
+                    fn (array $row, int $index) => [$row['enrollment_id'] => $index + 1]
+                )->all(),
+                'summary' => [
+                    'class_size' => $enrollments->count(),
+                    'class_average' => $classAverage,
+                    'highest' => $averages->max('average'),
+                    'lowest' => $averages->min('average'),
+                    'averages_count' => $successCount,
+                    'success_rate' => $averages->count() > 0
+                        ? round(($successCount / $averages->count()) * 100, 2)
+                        : 0,
+                    'average' => $classAverage,
+                ],
+            ];
+        }
 
-        $rank = $averages->search(fn($a) => $a['enrollment_id'] === $enrollment->id);
-        $rank = $rank !== false ? $rank + 1 : null;
+        return ['rank' => $this->trimesterRankSummaries[$key]['ranks'][$enrollment->id] ?? null]
+            + $this->trimesterRankSummaries[$key]['summary'];
+    }
 
-        $successCount = $averages->filter(fn($a) => $a['average'] >= 10)->count();
-        $successRate = $averages->count() > 0 ? round(($successCount / $averages->count()) * 100, 2) : 0;
+    public function yearRank(ClassGroup $classGroup, StudentEnrollment $enrollment): array
+    {
+        $key = $classGroup->id . ':' . $classGroup->academic_year_id;
+        if (! array_key_exists($key, $this->yearRankSummaries)) {
+            $enrollments = $this->classEnrollments($classGroup);
+            $averages = $enrollments->map(fn ($item) => [
+                'enrollment_id' => $item->id,
+                'average' => $this->yearAverage($item),
+            ])->filter(fn ($row) => $row['average'] !== null)
+                ->sortByDesc('average')
+                ->values();
+            $successCount = $averages->filter(fn ($row) => $row['average'] >= 10)->count();
 
-        return [
-            'rank'           => $rank,
-            'class_size'     => $enrollments->count(),
-            'class_average'  => $averages->avg('average') !== null
-                ? round($averages->avg('average'), 2) : null,
-            'highest'        => $averages->max('average'),
-            'lowest'         => $averages->min('average'),
-            'averages_count' => $successCount,
-            'success_rate'   => $successRate,
-            'average'        => $averages->avg('average') !== null ? round($averages->avg('average'), 2) : null,
-        ];
+            $this->yearRankSummaries[$key] = [
+                'ranks' => $averages->mapWithKeys(
+                    fn (array $row, int $index) => [$row['enrollment_id'] => $index + 1]
+                )->all(),
+                'summary' => [
+                    'class_size' => $enrollments->count(),
+                    'class_average' => $averages->avg('average') !== null
+                        ? round($averages->avg('average'), 2)
+                        : null,
+                    'highest' => $averages->max('average'),
+                    'lowest' => $averages->min('average'),
+                    'averages_count' => $successCount,
+                    'success_rate' => $averages->count() > 0
+                        ? round(($successCount / $averages->count()) * 100, 2)
+                        : 0,
+                ],
+            ];
+        }
+
+        return ['rank' => $this->yearRankSummaries[$key]['ranks'][$enrollment->id] ?? null]
+            + $this->yearRankSummaries[$key]['summary'];
     }
 
     /**

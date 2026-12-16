@@ -293,11 +293,11 @@
         .honor-seal {
             position: absolute;
             right: 12mm;
-            bottom: 8mm;
+            bottom: 4mm;
             z-index: 5;
             display: flex;
-            width: 52mm;
-            height: 52mm;
+            width: 46mm;
+            height: 46mm;
             align-items: center;
             justify-content: center;
             opacity: 0.96;
@@ -306,8 +306,8 @@
         }
 
         .honor-seal img {
-            max-width: 52mm;
-            max-height: 52mm;
+            max-width: 46mm;
+            max-height: 46mm;
             object-fit: contain;
         }
 
@@ -409,14 +409,14 @@
 
             .honor-seal {
                 right: 4mm;
-                bottom: 2mm;
-                width: 38mm;
-                height: 38mm;
+                bottom: 0;
+                width: 34mm;
+                height: 34mm;
             }
 
             .honor-seal img {
-                max-width: 38mm;
-                max-height: 38mm;
+                max-width: 34mm;
+                max-height: 34mm;
             }
 
             .honor-frame-corner {
