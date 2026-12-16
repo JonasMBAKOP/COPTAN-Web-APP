@@ -50,8 +50,13 @@ class GenerateBulkDocumentExport implements ShouldQueue
             }
 
             $enrollments = $query->get();
-            if ($export->document_type === 'bulletins') {
-                $bulletinController = app(BulletinController::class);
+            $isBulletinExport = $export->document_type === 'bulletins';
+            $isHonorRollExport = $export->document_type === 'honor_rolls';
+            $bulletinController = $isBulletinExport || $isHonorRollExport
+                ? app(BulletinController::class)
+                : null;
+
+            if ($isBulletinExport || $isHonorRollExport) {
                 $enrollments = $bulletinController->sortEnrollmentsByMerit(
                     $enrollments,
                     $classGroup,
@@ -72,13 +77,22 @@ class GenerateBulkDocumentExport implements ShouldQueue
             $livretController = $export->document_type === 'livrets'
                 ? app(LivretController::class)
                 : null;
-            $wrapper = $export->document_type === 'bulletins'
-                ? view('bulletins.bulk-print', ['bulletins' => collect(), 'classGroup' => $classGroup])->render()
-                : view('livrets.bulk', [
+            if ($isBulletinExport) {
+                $wrapper = view('bulletins.bulk-print', [
+                    'bulletins' => collect(),
+                    'classGroup' => $classGroup,
+                ])->render();
+            } elseif ($isHonorRollExport) {
+                $wrapper = view('honor-rolls.bulk-print', [
+                    'isAnglophone' => $classGroup->level?->section?->isAnglophone() ?? false,
+                ])->render();
+            } else {
+                $wrapper = view('livrets.bulk', [
                     'livrets' => collect(),
                     'livretsCount' => $total,
                     'classGroup' => $classGroup,
                 ])->render();
+            }
             $marker = '<!-- bulk-document-pages -->';
             if (! str_contains($wrapper, $marker)) {
                 throw new \RuntimeException('Le modèle d’impression ne contient pas le marqueur de pages.');
@@ -89,16 +103,28 @@ class GenerateBulkDocumentExport implements ShouldQueue
                 throw new \RuntimeException('Le document temporaire n’a pas pu être créé.');
             }
 
+            $generatedDocuments = 0;
             foreach ($enrollments as $index => $enrollment) {
-                if ($export->document_type === 'bulletins') {
+                if ($isBulletinExport || $isHonorRollExport) {
                     $document = $bulletinController->buildBulletinData(
                         $enrollment,
                         (string) $export->period_type,
                         $export->sequence_id ? (int) $export->sequence_id : null,
                         $export->trimester_id ? (int) $export->trimester_id : null,
-                        false
+                        false,
+                        true
                     );
-                    $page = view('bulletins.partials.pdf-page', $document)->render();
+                    if ($isHonorRollExport) {
+                        $average = $document['average'];
+                        if ($average === null || $average < BulletinController::HONOR_ROLL_MINIMUM) {
+                            $export->update(['processed_students' => $index + 1]);
+                            continue;
+                        }
+
+                        $page = view('honor-rolls.partials.certificate', $document)->render();
+                    } else {
+                        $page = view('bulletins.partials.pdf-page', $document)->render();
+                    }
                 } else {
                     $document = $livretController->buildLivretData($enrollment);
                     $page = view('livrets.partials.livret-page', $document + ['forPdf' => false])->render();
@@ -106,10 +132,22 @@ class GenerateBulkDocumentExport implements ShouldQueue
                 if (! Storage::disk('local')->append($path, $page)) {
                     throw new \RuntimeException('Une page n’a pas pu être ajoutée au document.');
                 }
+                $generatedDocuments++;
                 $export->update(['processed_students' => $index + 1]);
             }
 
-            if ($export->document_type === 'bulletins') {
+            if ($isHonorRollExport && $generatedDocuments === 0) {
+                Storage::disk('local')->delete($path);
+                $export->update([
+                    'status' => 'failed',
+                    'processed_students' => $total,
+                    'error_message' => 'Aucun élève sélectionné ne remplit la condition du tableau d’honneur (moyenne minimale de '
+                        . number_format(BulletinController::HONOR_ROLL_MINIMUM, 2, ',', ' ') . '/20).',
+                ]);
+                return;
+            }
+
+            if ($isBulletinExport) {
                 AuditLog::log('bulletins_generated', $classGroup);
             }
 

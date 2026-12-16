@@ -328,7 +328,9 @@ class GradeCalculationService
             return null;
         }
 
-        $ids = $enrollment->selectedClassSubjects()->pluck('class_subjects.id');
+        $ids = $enrollment->relationLoaded('selectedClassSubjects')
+            ? $enrollment->selectedClassSubjects->pluck('id')
+            : $enrollment->selectedClassSubjects()->pluck('class_subjects.id');
 
         return $ids->isNotEmpty() ? $ids : null;
     }

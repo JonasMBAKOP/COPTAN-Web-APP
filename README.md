@@ -53,9 +53,13 @@ In order to ensure that the Laravel community is welcoming to all, please review
 
 If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
 
-## Génération des bulletins et livrets en masse
+## Génération des bulletins, livrets et tableaux d’honneur
 
-Les générations sont traitées dans la queue database pour éviter de garder la requête web ouverte pendant tout le calcul. En production, définir `QUEUE_CONNECTION=database` et `DB_QUEUE_RETRY_AFTER=1860`.
+Les bulletins et les livrets sont traités dans la queue database pour éviter de garder la requête web ouverte pendant tout le calcul. En production, définir `QUEUE_CONNECTION=database` et `DB_QUEUE_RETRY_AFTER=1860`.
+
+Les tableaux d’honneur sont générés directement dans la requête web, sans worker ni tâche cron. Le nombre d’élèves éligibles (moyenne minimale de 12/20) est calculé avant l’envoi; seuls ces élèves sont rendus en A4 portrait, deux certificats par page.
+
+En local, `composer run dev` démarre le serveur Laravel sur le port 8000, le worker des documents et Vite sur le port 5173. Ces ports sont distincts de ceux de PERSEVERANCE (8100 et 5174), ce qui permet d’exécuter les deux applications en même temps. Utilisez soit `composer run dev`, soit les processus séparés, sans lancer deux serveurs Vite pour la même application. Pail n’est pas inclus car il nécessite l’extension `pcntl`, indisponible sous Windows. Pour suivre le journal sous Windows, utilisez `Get-Content .\storage\logs\laravel.log -Wait`; lancez `php artisan pail` uniquement dans un environnement où `pcntl` est installée.
 
 Configurez un processus persistant avec :
 
